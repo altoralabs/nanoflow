@@ -40,7 +40,16 @@ cd nanoflow
 ./Scripts/install.sh
 ```
 
-`install.sh` checks your Apple Silicon + Xcode prerequisites, downloads and compiles the Core ML model (first time only), builds and signs `NanoFlow.app`, installs it into `/Applications/NanoFlow.app`, and launches it.
+`install.sh` checks your Apple Silicon + Xcode prerequisites, downloads and compiles the Core ML model (first time only), sets up a persistent local signing certificate if needed, builds and signs `NanoFlow.app`, installs it into `/Applications/NanoFlow.app`, and launches it.
+
+### Updating
+
+```sh
+git pull && ./Scripts/install.sh
+```
+
+- If your Mac does not have an Apple Developer certificate, `install.sh` automatically runs `./Scripts/setup-local-cert.sh` once to create and trust a self-signed `"NanoFlow Local"` code-signing certificate in your login keychain (macOS will ask for Touch ID / your login password once).
+- **One-time migration from an older ad-hoc build:** After switching from an ad-hoc build to `"NanoFlow Local"`, open **System Settings → Privacy & Security → Accessibility**, select the old `NanoFlow` row, click the **`-`** button to remove it (don't just toggle it off and on), then re-enable Accessibility and Microphone once. Every future `git pull && ./Scripts/install.sh` will keep both permissions intact automatically.
 
 ### Manual Step-by-Step Build
 

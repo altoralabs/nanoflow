@@ -30,8 +30,23 @@ public final class TranscriptionService: @unchecked Sendable {
     private var cachedModelRoot: URL?
     private var cachedLanguage: String?
     private var cachedClean: Bool?
+    private var idleUnloadWorkItem: DispatchWorkItem?
+    private var idleUnloadInterval: TimeInterval = 600 // 10 minutes
+    private var onIdleUnloadCallback: (@Sendable () -> Void)?
 
     public init() {}
+
+    public func setIdleUnload(interval: TimeInterval, onUnload: (@Sendable () -> Void)? = nil) {
+        inferenceQueue.async {
+            self.idleUnloadInterval = max(0, interval)
+            if let onUnload {
+                self.onIdleUnloadCallback = onUnload
+            }
+            if self.cachedRuntime != nil {
+                self.scheduleIdleUnloadOnQueue()
+            }
+        }
+    }
 
     public func resolveModelRoot(overridePath: String?) -> URL? {
         let fileManager = FileManager.default
@@ -88,8 +103,10 @@ public final class TranscriptionService: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             inferenceQueue.async {
+                self.cancelIdleUnloadOnQueue()
                 do {
                     _ = try self.runtimeOnQueue(modelRoot: standardizedRoot, language: language, clean: clean)
+                    self.scheduleIdleUnloadOnQueue()
                     continuation.resume()
                 } catch let error as TranscriptionError {
                     continuation.resume(throwing: error)
@@ -129,6 +146,7 @@ public final class TranscriptionService: @unchecked Sendable {
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             inferenceQueue.async {
+                self.cancelIdleUnloadOnQueue()
                 do {
                     let runtime = try self.runtimeOnQueue(
                         modelRoot: standardizedRoot,
@@ -137,10 +155,13 @@ public final class TranscriptionService: @unchecked Sendable {
                     )
                     let results = try runtime.transcribe(activeChunks)
                     let cleaned = TranscriptCleaner.joinAndClean(results.map(\.text))
+                    self.scheduleIdleUnloadOnQueue()
                     continuation.resume(returning: cleaned)
                 } catch let error as TranscriptionError {
+                    self.scheduleIdleUnloadOnQueue()
                     continuation.resume(throwing: error)
                 } catch {
+                    self.scheduleIdleUnloadOnQueue()
                     continuation.resume(throwing: TranscriptionError.runtimeFailed(String(describing: error)))
                 }
             }
@@ -149,10 +170,7 @@ public final class TranscriptionService: @unchecked Sendable {
 
     public func unload() {
         inferenceQueue.async { [weak self] in
-            self?.cachedRuntime = nil
-            self?.cachedModelRoot = nil
-            self?.cachedLanguage = nil
-            self?.cachedClean = nil
+            self?.clearCachedRuntimeOnQueue()
         }
     }
 
@@ -171,10 +189,7 @@ public final class TranscriptionService: @unchecked Sendable {
         }
 
         // Release any previous session before allocating the next Core ML runtime.
-        cachedRuntime = nil
-        cachedModelRoot = nil
-        cachedLanguage = nil
-        cachedClean = nil
+        clearCachedRuntimeOnQueue()
 
         let runtime = try NanoRuntime(
             root: modelRoot,
@@ -188,6 +203,36 @@ public final class TranscriptionService: @unchecked Sendable {
         cachedLanguage = language
         cachedClean = clean
         return runtime
+    }
+
+    private func clearCachedRuntimeOnQueue() {
+        cancelIdleUnloadOnQueue()
+        cachedRuntime = nil
+        cachedModelRoot = nil
+        cachedLanguage = nil
+        cachedClean = nil
+    }
+
+    private func cancelIdleUnloadOnQueue() {
+        idleUnloadWorkItem?.cancel()
+        idleUnloadWorkItem = nil
+    }
+
+    private func scheduleIdleUnloadOnQueue() {
+        cancelIdleUnloadOnQueue()
+        guard idleUnloadInterval > 0, cachedRuntime != nil else { return }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.cachedRuntime != nil else { return }
+            self.cachedRuntime = nil
+            self.cachedModelRoot = nil
+            self.cachedLanguage = nil
+            self.cachedClean = nil
+            self.idleUnloadWorkItem = nil
+            self.onIdleUnloadCallback?()
+        }
+        idleUnloadWorkItem = workItem
+        inferenceQueue.asyncAfter(deadline: .now() + idleUnloadInterval, execute: workItem)
     }
 
     private static func isValidModelRoot(_ root: URL) -> Bool {

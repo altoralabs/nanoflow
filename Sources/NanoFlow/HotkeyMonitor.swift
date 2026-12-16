@@ -5,18 +5,38 @@ import Foundation
 import NanoFlowCore
 
 private final class EventTapResources: @unchecked Sendable {
-    var eventTap: CFMachPort?
-    var runLoopSource: CFRunLoopSource?
+    var flagsTap: CFMachPort?
+    var flagsSource: CFRunLoopSource?
+    var keyDownTap: CFMachPort?
+    var keyDownSource: CFRunLoopSource?
+    var keyDownEnabled: Bool = false
+
+    func setKeyDownEnabled(_ enabled: Bool) {
+        guard let tap = keyDownTap, keyDownEnabled != enabled else { return }
+        keyDownEnabled = enabled
+        CGEvent.tapEnable(tap: tap, enable: enabled)
+    }
 
     func invalidate() {
-        if let tap = eventTap {
+        if let tap = keyDownTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
-            eventTap = nil
+            keyDownTap = nil
         }
-        if let source = runLoopSource {
+        if let source = keyDownSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            runLoopSource = nil
+            keyDownSource = nil
+        }
+        keyDownEnabled = false
+
+        if let tap = flagsTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            flagsTap = nil
+        }
+        if let source = flagsSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            flagsSource = nil
         }
     }
 
@@ -69,6 +89,9 @@ public final class HotkeyMonitor {
     private static let deviceRightAltMask: UInt64 = 0x00000040  // NX_DEVICERALTKEYMASK
 
     public var onAction: ((HotkeyAction) -> Void)?
+    /// Fired immediately when Right Option is pressed down so models can begin pre-warming
+    /// during the brief hold / speech window.
+    public var onWakeIntent: (() -> Void)?
     public private(set) var isRunning: Bool = false
 
     private let config: HotkeyConfig
@@ -82,38 +105,54 @@ public final class HotkeyMonitor {
         self.stateMachine = HotkeyStateMachine(config: config)
     }
 
+    /// Starts two `.listenOnly` event taps:
+    /// 1. An always-on `.flagsChanged` tap for Right Option (zero wakeups during normal typing).
+    /// 2. A `.keyDown` tap kept disabled while idle and toggled on instantaneously only while
+    ///    Right Option is down or dictation is active (for chord cancellation & Esc cancel).
     @discardableResult
     public func start() -> Bool {
         if isRunning {
             return true
         }
 
-        let eventMask: CGEventMask =
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.keyDown.rawValue)
-
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
+        let flagsMask: CGEventMask = 1 << CGEventType.flagsChanged.rawValue
+        let keyDownMask: CGEventMask = 1 << CGEventType.keyDown.rawValue
+
+        guard let flagsTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .listenOnly,
-            eventsOfInterest: eventMask,
+            eventsOfInterest: flagsMask,
             callback: hotkeyEventTapCallback,
             userInfo: userInfo
-        ) else {
+        ), let flagsSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, flagsTap, 0) else {
             return false
         }
 
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            CFMachPortInvalidate(tap)
+        guard let keyDownTap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: keyDownMask,
+            callback: hotkeyEventTapCallback,
+            userInfo: userInfo
+        ), let keyDownSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyDownTap, 0) else {
+            CFMachPortInvalidate(flagsTap)
             return false
         }
 
-        tapResources.eventTap = tap
-        tapResources.runLoopSource = source
+        tapResources.flagsTap = flagsTap
+        tapResources.flagsSource = flagsSource
+        tapResources.keyDownTap = keyDownTap
+        tapResources.keyDownSource = keyDownSource
+        tapResources.keyDownEnabled = false
 
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        CFRunLoopAddSource(CFRunLoopGetMain(), flagsSource, .commonModes)
+        CFRunLoopAddSource(CFRunLoopGetMain(), keyDownSource, .commonModes)
+        CGEvent.tapEnable(tap: flagsTap, enable: true)
+        CGEvent.tapEnable(tap: keyDownTap, enable: false)
+
         isRunning = true
         return true
     }
@@ -129,6 +168,7 @@ public final class HotkeyMonitor {
         cancelDoubleTapTimer()
         rightOptionIsDown = false
         stateMachine.reset()
+        syncKeyDownTap()
     }
 
     public static func isAccessibilityTrusted(prompt: Bool = false) -> Bool {
@@ -140,12 +180,29 @@ public final class HotkeyMonitor {
         return AXIsProcessTrustedWithOptions(options)
     }
 
+    private var shouldMonitorKeyDown: Bool {
+        rightOptionIsDown || stateMachine.state != .idle
+    }
+
+    private func syncKeyDownTap() {
+        tapResources.setKeyDownEnabled(shouldMonitorKeyDown)
+    }
+
     fileprivate func handleTapEvent(_ snapshot: TapEventSnapshot) {
         guard let type = CGEventType(rawValue: snapshot.typeRawValue) else { return }
 
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = tapResources.eventTap {
-                CGEvent.tapEnable(tap: tap, enable: true)
+            if let flagsTap = tapResources.flagsTap, !CGEvent.tapIsEnabled(tap: flagsTap) {
+                CGEvent.tapEnable(tap: flagsTap, enable: true)
+            }
+            if let keyDownTap = tapResources.keyDownTap {
+                let wantKeyDown = shouldMonitorKeyDown
+                tapResources.keyDownEnabled = wantKeyDown
+                // Only re-enable when we actually want keyDown active; calling tapEnable(..., enable: false)
+                // inside a tapDisabledByUserInput callback causes macOS to emit another disabled event.
+                if wantKeyDown && !CGEvent.tapIsEnabled(tap: keyDownTap) {
+                    CGEvent.tapEnable(tap: keyDownTap, enable: true)
+                }
             }
             return
         }
@@ -179,7 +236,11 @@ public final class HotkeyMonitor {
             }
 
             rightOptionIsDown = isRightOptionDown
+            // Enable keyDown immediately before processing so fast Option+key chords are caught.
+            syncKeyDownTap()
+
             if isRightOptionDown {
+                onWakeIntent?()
                 process(.rightOptionDown(at: now))
             } else {
                 process(.rightOptionUp(at: now))
@@ -212,6 +273,8 @@ public final class HotkeyMonitor {
         } else {
             cancelDoubleTapTimer()
         }
+
+        syncKeyDownTap()
 
         for action in actions {
             onAction?(action)

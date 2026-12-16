@@ -53,9 +53,9 @@ struct Vocabulary {
     private let transcriptModes: [String: Int]
     private let pieces: [String]
     private let special: Set<Int>
-    let timing: TimingVocabulary
+    let timing: TimingVocabulary?
 
-    init(directory: URL) throws {
+    init(directory: URL, loadTiming: Bool = true) throws {
         let decoder = JSONDecoder()
         let file = try decoder.decode(File.self, from: Data(contentsOf: directory.appendingPathComponent("tokenizer.json")))
         let cfg = try decoder.decode(Config.self, from: Data(contentsOf: directory.appendingPathComponent("cohere_v2.json")))
@@ -80,9 +80,13 @@ struct Vocabulary {
         self.special = reserved
         self.languages = cfg.tokens.languages
         self.transcriptModes = cfg.tokens.transcript_modes
-        let data = try Data(contentsOf: directory.appendingPathComponent("ctc_vocab.json"))
-        let labels = try decoder.decode([String].self, from: data)
-        timing = try TimingVocabulary(rows: labels, decoder: vocab, merges: file.model.merges)
+        if loadTiming {
+            let data = try Data(contentsOf: directory.appendingPathComponent("ctc_vocab.json"))
+            let labels = try decoder.decode([String].self, from: data)
+            timing = try TimingVocabulary(rows: labels, decoder: vocab, merges: file.model.merges)
+        } else {
+            timing = nil
+        }
     }
 
     func prompt(_ language: String, style: String = "verbatim") throws -> [Int] {

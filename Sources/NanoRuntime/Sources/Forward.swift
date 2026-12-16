@@ -41,7 +41,7 @@ final class Forward {
     let model:URL,encoderURL:URL,graphs:URL,plan:Trial,shapes:[String:[Int]],lookup:WNLookup?
     var resident:[Int:MLModel]=[:],stepModels:[String:MLModel]=[:]
     var age:[Int]=[]
-    init(_ tag:String,root:URL)throws {
+    init(_ tag:String,root:URL,loadTiming:Bool = true)throws {
         let inputs=root.appendingPathComponent("compare/twin/search/inputs")
         let setup=try JSONDecoder().decode(Trial.Setup.self,from:Data(contentsOf:inputs.appendingPathComponent("design.json")))
         guard let spec=setup.configs[tag]else{throw ExampleError("bad screen config")}
@@ -53,9 +53,10 @@ final class Forward {
         let enc=weights.appendingPathComponent("CohereEncoder.mlmodelc")
         encoderURL=enc
         graphs=inputs.appendingPathComponent("Frontier.mlmodelc")
-        v=try Vocabulary(directory:dir)
+        v=try Vocabulary(directory:dir, loadTiming: loadTiming)
         fe=try Frontend(directory:dir)
-        r=try Recognizer(directory:dir,encoderURL:enc,projectionURL:dir.appendingPathComponent("NanoCrossKV.mlmodelc"),decoderURL:dir.appendingPathComponent("NanoDecoderStep.mlmodelc"),boundaryURL:weights.appendingPathComponent("NanoBoundary.mlmodelc"),trial:spec,frontier:graphs)
+        let boundaryURL: URL? = loadTiming ? weights.appendingPathComponent("NanoBoundary.mlmodelc") : nil
+        r=try Recognizer(directory:dir,encoderURL:enc,projectionURL:dir.appendingPathComponent("NanoCrossKV.mlmodelc"),decoderURL:dir.appendingPathComponent("NanoDecoderStep.mlmodelc"),boundaryURL:boundaryURL,trial:spec,frontier:graphs)
         lookup=spec.graph=="origin" && spec.style<0 ? nil:try WNLookup(root:dir)
     }
     func select(_ slots:Int)throws->MLModel{
@@ -93,10 +94,10 @@ final class Forward {
         default:return plan.graph
         }
     }
-    func decode(_ mel:[Float],_ w:Window,_ prompt:[Int],_ encoder:MLModel,_ stage:inout [String:Double])throws->(Recognition,TimingInput){
-        guard let table=lookup else{return try r.decode(mel,window:w,prompt:prompt,chosen:encoder)}
+    func decode(_ mel:[Float],_ w:Window,_ prompt:[Int],_ encoder:MLModel,_ stage:inout [String:Double], includeTiming: Bool = true)throws->(Recognition,TimingInput?){
+        guard let table=lookup else{return try r.decode(mel,window:w,prompt:prompt,chosen:encoder,includeTiming:includeTiming)}
         let t=stamp()
-        let (ctx,hidden)=try autoreleasepool{try r.encode(mel,w,chosen:encoder)}
+        let (ctx,hidden)=try autoreleasepool{try r.encode(mel,w,chosen:encoder,includeTiming:includeTiming)}
         let u=stamp()
         let pp=try zeros([6],.int32)
         for i in prompt.indices{pp[i]=NSNumber(value:prompt[i])}
@@ -147,7 +148,7 @@ final class Forward {
                 c.computeUnits = .cpuAndNeuralEngine
                 c.functionName="main"
                 let original=try MLModel(contentsOf:self.model.appendingPathComponent("NanoDecoderStep.mlmodelc"),configuration:c)
-                let fallback=try r.decode(mel,window:w,prompt:prompt,chosen:encoder,stock:original)
+                let fallback=try r.decode(mel,window:w,prompt:prompt,chosen:encoder,stock:original,includeTiming:includeTiming)
                 firstClock=start
                 return fallback
             }
@@ -167,10 +168,15 @@ final class Forward {
         let mel=try fe.features(samples,window:w)
         let f=stamp(),choice=try select(w.slots)
         let g=stamp()
-        let (answer,hidden)=try decode(mel,w,prompt,choice,&parts)
+        let (answer,hidden)=try decode(mel,w,prompt,choice,&parts,includeTiming:timestamps)
         let text=try v.transcript(answer.ids)
         let at=stamp()
-        let tm=timestamps ? r.timer.align(hidden,words:v.timing.targets(text,language:lang)):nil
+        let tm: Timing?
+        if timestamps, let hidden, let timer = r.timer, let timingVocab = v.timing {
+            tm = timer.align(hidden, words: timingVocab.targets(text, language: lang))
+        } else {
+            tm = nil
+        }
         let end=stamp()
         parts["align"]=end-at;parts["mel"]=f-start;parts["select"]=g-f
         parts["toFirst"]=firstClock-g;parts["fromFirst"]=at-firstClock

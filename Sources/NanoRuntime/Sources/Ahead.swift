@@ -49,6 +49,7 @@ extension WindowSchedule {
     private func encodeReady(_ a:Features)throws->Inputs{
         let t=stamp()
         var (ctx,ti)=try r.encode(a.mel,a.window)
+        guard let ti else { throw Failure("missing timing") }
         let pp=try zeros([6],.int32)
         try require(a.prompt.count==6,"prompt")
         for k in a.prompt.indices{pp[k]=NSNumber(value:a.prompt[k])}
@@ -59,7 +60,8 @@ extension WindowSchedule {
     private func preparedOutput(_ clip:BenchClip,_ ids:[Int],_ timing:TimingInput,_ cap:Bool)throws->(LabOutput,Double){
         let t=stamp()
         let text=try vocab.transcript(ids)
-        let a=r.timer.align(timing,words:vocab.timing.targets(text,language:clip.lang))
+        guard let timer = r.timer, let timingVocab = vocab.timing else { throw Failure("missing timer") }
+        let a=timer.align(timing,words:timingVocab.targets(text,language:clip.lang))
         let x=Hypothesis(end:stamp(),text:text.text,tokens:ids.count,bucket:"batch",words:a.words.map{($0.text,$0.start,$0.end)},note:a.warning ?? "",cap:cap,protocolPhase:a.status.rawValue,ids:ids,probabilities:[],stages:[:],ctc:a.words.map{[$0.ctc_start,$0.ctc_end]})
         return (LabOutput(clip:clip,x:x,ready:stamp()),stamp()-t)
     }
@@ -122,6 +124,7 @@ extension WindowSchedule {
                     try autoreleasepool {
                         let v=input[assigned[i]],audio=try features(v)
                         let (z,heads)=try r.decode(audio.mel,window:audio.window,prompt:audio.prompt,stock:original())
+                        guard let heads else { throw Failure("missing timing") }
                         try complete(v.item,z.ids,heads,z.truncated,&stat)
                         stat.replays+=1
                     }

@@ -25,39 +25,48 @@ public final class OverlayHUD {
     }
 
     private let model = OverlayModel()
-    private let panel: OverlayPanel
+    private var panel: OverlayPanel?
 
     private var hideTask: Task<Void, Never>?
     private var errorAutoHideTask: Task<Void, Never>?
     private var levelLoopTask: Task<Void, Never>?
 
     public init() {
+        // Panel & SwiftUI hosting view are created lazily on first presentation
+        // to keep launch & idle memory minimal.
+    }
+
+    private func ensurePanel() -> OverlayPanel {
+        if let existing = panel {
+            return existing
+        }
+
         let initialRect = NSRect(
             x: 0,
             y: 0,
             width: Layout.panelWidth,
             height: Layout.panelHeight
         )
-        let panel = OverlayPanel(
+        let newPanel = OverlayPanel(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.level = .statusBar
-        panel.collectionBehavior = [
+        newPanel.level = .statusBar
+        newPanel.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,
             .stationary,
             .ignoresCycle,
         ]
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.alphaValue = 0
+        newPanel.isOpaque = false
+        newPanel.backgroundColor = .clear
+        newPanel.hasShadow = false
+        newPanel.ignoresMouseEvents = true
+        newPanel.hidesOnDeactivate = false
+        newPanel.isReleasedWhenClosed = false
+        newPanel.alphaValue = 0
 
         let hostingView = NSHostingView(
             rootView: OverlayPillView(
@@ -71,9 +80,10 @@ public final class OverlayHUD {
         hostingView.autoresizingMask = [.width, .height]
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hostingView
+        newPanel.contentView = hostingView
 
-        self.panel = panel
+        panel = newPanel
+        return newPanel
     }
 
     public func update(state: OverlayState) {
@@ -99,9 +109,10 @@ public final class OverlayHUD {
         case .recording:
             model.displayedState = state
             startLevelLoop()
-            if wasHidden || !panel.isVisible {
-                positionPanel()
-                animateIn()
+            let activePanel = ensurePanel()
+            if wasHidden || !activePanel.isVisible {
+                positionPanel(activePanel)
+                animateIn(activePanel)
             } else {
                 hideTask?.cancel()
                 hideTask = nil
@@ -112,9 +123,10 @@ public final class OverlayHUD {
             stopLevelLoop()
             model.resetLevels()
             model.displayedState = state
-            if wasHidden || !panel.isVisible {
-                positionPanel()
-                animateIn()
+            let activePanel = ensurePanel()
+            if wasHidden || !activePanel.isVisible {
+                positionPanel(activePanel)
+                animateIn(activePanel)
             } else {
                 hideTask?.cancel()
                 hideTask = nil
@@ -125,9 +137,10 @@ public final class OverlayHUD {
             stopLevelLoop()
             model.resetLevels()
             model.displayedState = state
-            if wasHidden || !panel.isVisible {
-                positionPanel()
-                animateIn()
+            let activePanel = ensurePanel()
+            if wasHidden || !activePanel.isVisible {
+                positionPanel(activePanel)
+                animateIn(activePanel)
             } else {
                 hideTask?.cancel()
                 hideTask = nil
@@ -145,7 +158,7 @@ public final class OverlayHUD {
 
     // MARK: - Presentation
 
-    private func positionPanel() {
+    private func positionPanel(_ panel: OverlayPanel) {
         guard let screen = targetScreen() else { return }
         let visibleFrame = screen.visibleFrame
         let width = min(Layout.panelWidth, visibleFrame.width)
@@ -171,7 +184,7 @@ public final class OverlayHUD {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
-    private func animateIn() {
+    private func animateIn(_ panel: OverlayPanel) {
         hideTask?.cancel()
         hideTask = nil
 
@@ -193,17 +206,19 @@ public final class OverlayHUD {
         hideTask?.cancel()
         model.isVisible = false
 
+        guard let activePanel = panel else { return }
+
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
+            activePanel.animator().alphaValue = 0
         }
 
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
             guard self.model.state == .hidden else { return }
-            self.panel.orderOut(nil)
+            self.panel?.orderOut(nil)
         }
     }
 
@@ -218,15 +233,15 @@ public final class OverlayHUD {
         }
     }
 
-    // MARK: - Audio Level Smoothing Loop
+    // MARK: - Audio Level Smoothing Loop (30 fps)
 
     private func startLevelLoop() {
         guard levelLoopTask == nil else { return }
         levelLoopTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(33))
                 guard !Task.isCancelled, let self else { break }
-                self.model.stepAnimation(dt: 0.016)
+                self.model.stepAnimation(dt: 0.033)
             }
         }
     }
@@ -281,13 +296,13 @@ private final class OverlayModel {
         pulsePhase += dt
         timeSinceLastLevel += dt
 
-        // Gently decay target if audio buffers pause briefly.
+        // Gently decay target if audio buffers pause briefly (tuned for 30 fps).
         if timeSinceLastLevel > 0.12 {
-            targetLevel *= 0.86
+            targetLevel *= 0.74
         }
 
-        // Fast attack, smooth decay.
-        let alpha: Float = targetLevel > smoothedLevel ? 0.42 : 0.14
+        // Fast attack, smooth decay (30 fps equivalent of 60 fps 0.42 / 0.14).
+        let alpha: Float = targetLevel > smoothedLevel ? 0.66 : 0.26
         smoothedLevel += (targetLevel - smoothedLevel) * alpha
         if smoothedLevel < 0.002 {
             smoothedLevel = 0

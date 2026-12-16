@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case missing
         case loading
         case ready(modelRoot: URL, language: String)
+        case unloadedIdle(modelRoot: URL, language: String)
         case failed(String)
     }
 
@@ -46,8 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkeyMonitor = HotkeyMonitor()
     private let audioRecorder = AudioRecorder()
     private let transcriptionService = TranscriptionService()
+    private let smartFormatter = SmartFormatter()
     private let textInjector = TextInjector()
     private let overlayHUD = OverlayHUD()
+    private let vocabularyManager = VocabularyManager()
+    private lazy var vocabularyWindowController = VocabularyWindowController(manager: vocabularyManager)
 
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
@@ -69,10 +73,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
+        hotkeyMonitor.onWakeIntent = { [weak self] in
+            self?.handleWakeIntent()
+        }
+
         hotkeyMonitor.onAction = { [weak self] action in
             self?.handleHotkeyAction(action)
         }
 
+        vocabularyManager.onEntriesChanged = { [weak self] _ in
+            self?.refreshStatusItem()
+        }
+
+        configureIdleUnload()
         setupStatusItem()
         startHotkeyMonitorOrPollPermissions()
         startModelWarmUp(forceReload: false)
@@ -86,6 +99,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeyMonitor.stop()
         audioRecorder.cancel()
         transcriptionService.unload()
+        let formatter = smartFormatter
+        Task { await formatter.unload() }
+    }
+
+    // MARK: - Idle Unload & Wake Pre-Warm
+
+    private func configureIdleUnload() {
+        let minutes = max(0, settings.idleUnloadMinutes)
+        transcriptionService.setIdleUnload(interval: TimeInterval(minutes * 60)) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if case .ready(let root, let lang) = self.modelState, self.dictationState == .idle {
+                    self.modelState = .unloadedIdle(modelRoot: root, language: lang)
+                    self.refreshStatusItem()
+                }
+                await self.smartFormatter.unload()
+            }
+        }
+    }
+
+    private func handleWakeIntent() {
+        // Silently begin reloading the Core ML model on Right Option key-down if it unloaded while idle.
+        if case .unloadedIdle = modelState {
+            startModelWarmUp(forceReload: false)
+        }
+
+        // Prewarm Apple on-device Smart Formatting session while the user speaks.
+        if settings.smartFormatting && SmartFormatter.isSupportedOnThisMac {
+            let vocabHints = VocabularyProcessor.promptHintList(from: vocabularyManager.entries)
+            let formatter = smartFormatter
+            Task {
+                await formatter.prewarm(vocabulary: vocabHints)
+            }
+        }
     }
 
     // MARK: - Status Item & Menu
@@ -149,7 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch modelState {
         case .missing, .failed:
             return true
-        case .loading, .ready:
+        case .loading, .ready, .unloadedIdle:
             return false
         }
     }
@@ -181,6 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return "Model failed to load"
         case .ready:
             return "Ready · Hold or 2× Right ⌥"
+        case .unloadedIdle:
+            return "Ready (Idle Sleep) · Hold or 2× Right ⌥"
         }
     }
 
@@ -207,6 +256,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         statusMenu.addItem(.separator())
 
+        // Vocabulary & Dictionary editor
+        let enabledVocabCount = vocabularyManager.entries.filter(\.isEnabled).count
+        let vocabTitle = enabledVocabCount > 0
+            ? "Vocabulary & Dictionary (\(enabledVocabCount))…"
+            : "Vocabulary & Dictionary…"
+        let vocabItem = NSMenuItem(
+            title: vocabTitle,
+            action: #selector(openVocabularyWindow(_:)),
+            keyEquivalent: ","
+        )
+        vocabItem.target = self
+        statusMenu.addItem(vocabItem)
+
         // Language submenu
         let languageItem = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
         let languageSubmenu = NSMenu(title: "Language")
@@ -225,6 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         languageItem.submenu = languageSubmenu
         statusMenu.addItem(languageItem)
 
+        statusMenu.addItem(.separator())
+
         // Clean transcripts toggle (uses Cohere Transcribe 2 Nano's native clean prompt token)
         let cleanItem = NSMenuItem(
             title: "Clean Transcripts (Remove Fillers)",
@@ -234,6 +298,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cleanItem.target = self
         cleanItem.state = settings.cleanTranscripts ? .on : .off
         statusMenu.addItem(cleanItem)
+
+        // Optional Apple Intelligence on-device smart formatting
+        let smartFormatSupported = SmartFormatter.isSupportedOnThisMac
+        let smartFormatItem = NSMenuItem(
+            title: "Smart Formatting (Apple Intelligence)",
+            action: #selector(toggleSmartFormatting(_:)),
+            keyEquivalent: ""
+        )
+        smartFormatItem.target = self
+        smartFormatItem.isEnabled = smartFormatSupported
+        smartFormatItem.state = (smartFormatSupported && settings.smartFormatting) ? .on : .off
+        smartFormatItem.toolTip = smartFormatSupported
+            ? "Lightly formats punctuation, lists, and custom vocabulary on-device using Apple Intelligence"
+            : SmartFormatter.availabilitySummary
+        statusMenu.addItem(smartFormatItem)
+
+        // Auto-unload model after 10 minutes idle
+        let idleUnloadItem = NSMenuItem(
+            title: "Auto-Unload Model When Idle (10 min)",
+            action: #selector(toggleIdleUnload(_:)),
+            keyEquivalent: ""
+        )
+        idleUnloadItem.target = self
+        idleUnloadItem.state = (settings.idleUnloadMinutes > 0) ? .on : .off
+        idleUnloadItem.toolTip = "Frees Core ML RAM after 10 minutes without dictation and pre-warms automatically on Right ⌥ press"
+        statusMenu.addItem(idleUnloadItem)
 
         // Restore clipboard toggle
         let restoreItem = NSMenuItem(
@@ -309,6 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pasteboard.setString(transcript, forType: .string)
     }
 
+    @objc private func openVocabularyWindow(_ sender: NSMenuItem) {
+        vocabularyWindowController.show()
+    }
+
     @objc private func selectLanguage(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String, code != settings.language else {
             return
@@ -322,6 +416,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.cleanTranscripts.toggle()
         settings.save()
         startModelWarmUp(forceReload: false)
+    }
+
+    @objc private func toggleSmartFormatting(_ sender: NSMenuItem) {
+        settings.smartFormatting.toggle()
+        settings.save()
+        if !settings.smartFormatting {
+            let formatter = smartFormatter
+            Task { await formatter.unload() }
+        }
+        refreshStatusItem()
+    }
+
+    @objc private func toggleIdleUnload(_ sender: NSMenuItem) {
+        settings.idleUnloadMinutes = (settings.idleUnloadMinutes > 0) ? 0 : 10
+        settings.save()
+        configureIdleUnload()
+        if settings.idleUnloadMinutes == 0, case .unloadedIdle = modelState {
+            startModelWarmUp(forceReload: false)
+        } else {
+            refreshStatusItem()
+        }
     }
 
     @objc private func toggleRestoreClipboard(_ sender: NSMenuItem) {
@@ -487,6 +602,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        // Ensure model is warming up if it was unloaded while idle.
+        if case .unloadedIdle = modelState {
+            startModelWarmUp(forceReload: false)
+        }
+
         switch AudioRecorder.authorizationStatus() {
         case .authorized:
             break
@@ -557,9 +677,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let language = settings.language
         let clean = settings.cleanTranscripts
+        let useSmartFormatting = settings.smartFormatting && SmartFormatter.isSupportedOnThisMac
         let restoreClipboard = settings.restoreClipboard
+        let vocabEntries = vocabularyManager.entries
+        let vocabHints = VocabularyProcessor.promptHintList(from: vocabEntries)
         let pendingWarmUp = warmUpTask
         let service = transcriptionService
+        let formatter = smartFormatter
 
         Task { @MainActor [weak self] in
             if isStillLoadingModel, let pendingWarmUp {
@@ -569,22 +693,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             do {
-                let text = try await service.transcribe(
+                let rawText = try await service.transcribe(
                     samples: samples,
                     modelRoot: modelRoot,
                     language: language,
                     clean: clean
                 )
+
+                var finalText = VocabularyProcessor.apply(to: rawText, entries: vocabEntries)
+
+                if useSmartFormatting && !finalText.isEmpty {
+                    let formatted = await formatter.format(finalText, vocabulary: vocabHints)
+                    // Re-apply deterministic vocabulary rules after LLM formatting so aliases always win.
+                    finalText = VocabularyProcessor.apply(to: formatted, entries: vocabEntries)
+                }
+
                 guard let self else { return }
 
                 self.modelState = .ready(modelRoot: modelRoot, language: language)
                 self.dictationState = .idle
                 self.overlayHUD.update(state: .hidden)
 
-                if !text.isEmpty {
-                    self.lastTranscript = text
+                if !finalText.isEmpty {
+                    self.lastTranscript = finalText
                     self.playFeedbackSound(named: "Glass", volume: 0.3)
-                    self.textInjector.paste(text, restoreClipboard: restoreClipboard)
+                    self.textInjector.paste(finalText, restoreClipboard: restoreClipboard)
                 }
 
                 self.refreshStatusItem()
@@ -598,10 +731,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func resolvedActiveModelRoot() -> URL? {
-        if case .ready(let root, _) = modelState {
+        switch modelState {
+        case .ready(let root, _), .unloadedIdle(let root, _):
             return root
+        case .missing, .loading, .failed:
+            return transcriptionService.resolveModelRoot(overridePath: settings.modelDirectoryPath)
         }
-        return transcriptionService.resolveModelRoot(overridePath: settings.modelDirectoryPath)
     }
 
     private func playFeedbackSound(named name: String, volume: Float = 0.45) {
@@ -638,12 +773,16 @@ private struct TestWAVOptions: Sendable {
     let wavPath: String
     let language: String
     let clean: Bool
+    let smartFormat: Bool
+    let applyVocab: Bool
     let modelOverride: String?
 
     static func parse(arguments: [String]) -> TestWAVOptions? {
         var wavPath: String?
         var language = "en"
         var clean = true
+        var smartFormat = false
+        var applyVocab = false
         var modelOverride: String?
 
         var index = 1
@@ -672,6 +811,12 @@ private struct TestWAVOptions: Sendable {
             case "--clean":
                 clean = true
                 index += 1
+            case "--smart-format":
+                smartFormat = true
+                index += 1
+            case "--vocab":
+                applyVocab = true
+                index += 1
             case "--model":
                 if index + 1 < arguments.count {
                     modelOverride = arguments[index + 1]
@@ -686,7 +831,14 @@ private struct TestWAVOptions: Sendable {
         }
 
         guard let wavPath else { return nil }
-        return TestWAVOptions(wavPath: wavPath, language: language, clean: clean, modelOverride: modelOverride)
+        return TestWAVOptions(
+            wavPath: wavPath,
+            language: language,
+            clean: clean,
+            smartFormat: smartFormat,
+            applyVocab: applyVocab,
+            modelOverride: modelOverride
+        )
     }
 }
 
@@ -717,6 +869,7 @@ private enum TestWAVRunner {
         }
 
         let service = TranscriptionService()
+        service.setIdleUnload(interval: 0)
         let settingsOverride = options.modelOverride ?? AppSettings.load().modelDirectoryPath
         guard let modelRoot = service.resolveModelRoot(overridePath: settingsOverride) else {
             fputs("Error: Compiled Nano model not found.\n", stderr)
@@ -733,7 +886,7 @@ private enum TestWAVRunner {
             let loadDuration = clock.now - loadStart
 
             let transcribeStart = clock.now
-            let transcript = try await service.transcribe(
+            var transcript = try await service.transcribe(
                 samples: samples,
                 modelRoot: modelRoot,
                 language: options.language,
@@ -741,13 +894,36 @@ private enum TestWAVRunner {
             )
             let transcribeDuration = clock.now - transcribeStart
 
+            let vocabEntries = options.applyVocab ? VocabularyStore.load() : []
+            if options.applyVocab {
+                transcript = VocabularyProcessor.apply(to: transcript, entries: vocabEntries)
+            }
+
+            var formatSec: Double?
+            if options.smartFormat {
+                let formatter = SmartFormatter()
+                let formatStart = clock.now
+                let formatted = await formatter.format(
+                    transcript,
+                    vocabulary: VocabularyProcessor.promptHintList(from: vocabEntries)
+                )
+                formatSec = durationSeconds(clock.now - formatStart)
+                transcript = options.applyVocab
+                    ? VocabularyProcessor.apply(to: formatted, entries: vocabEntries)
+                    : formatted
+            }
+
             let loadSec = durationSeconds(loadDuration)
             let transcribeSec = durationSeconds(transcribeDuration)
             let rtf = audioSeconds > 0 ? transcribeSec / audioSeconds : 0
 
             print(String(format: "Model: %@", modelRoot.path))
             print(String(format: "Audio: %.2fs (%d samples) · lang=%@ · style=%@", audioSeconds, samples.count, options.language, options.clean ? "clean" : "verbatim"))
-            print(String(format: "Warm-up: %.3fs · Transcribe: %.3fs (RTF %.3fx)", loadSec, transcribeSec, rtf))
+            if let formatSec {
+                print(String(format: "Warm-up: %.3fs · Transcribe: %.3fs (RTF %.3fx) · SmartFormat: %.3fs", loadSec, transcribeSec, rtf, formatSec))
+            } else {
+                print(String(format: "Warm-up: %.3fs · Transcribe: %.3fs (RTF %.3fx)", loadSec, transcribeSec, rtf))
+            }
             print("Transcript: \(transcript)")
             return 0
         } catch {

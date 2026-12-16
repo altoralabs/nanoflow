@@ -57,7 +57,8 @@ final class WindowSchedule {
         func finalize(_ clip:BenchClip,_ ids:[Int],_ timing:TimingInput,_ cap:Bool=false)throws {
             let t=stamp()
             let text=try vocab.transcript(ids)
-            let a=r.timer.align(timing,words:vocab.timing.targets(text,language:clip.lang))
+            guard let timer = r.timer, let timingVocab = vocab.timing else { throw Failure("missing timer") }
+            let a=timer.align(timing,words:timingVocab.targets(text,language:clip.lang))
             let x=Hypothesis(end:stamp(),text:text.text,tokens:ids.count,bucket:"batch",words:a.words.map{($0.text,$0.start,$0.end)},note:a.warning ?? "",cap:cap,protocolPhase:a.status.rawValue,ids:ids,probabilities:[],stages:[:],ctc:a.words.map{[$0.ctc_start,$0.ctc_end]})
             finished.append(LabOutput(clip:clip,x:x,ready:stamp()))
             stat.alignment+=stamp()-t
@@ -77,6 +78,7 @@ final class WindowSchedule {
                         let v=input[assigned[i]],pcm=try v.read()
                         let w=try Window(samples:pcm.count)
                         let (z,heads)=try r.decode(fe.features(pcm,window:w),window:w,prompt:vocab.prompt(v.item.lang, style: v.item.style),stock:original())
+                        guard let heads else { throw Failure("missing timing") }
                         try finalize(v.item,z.ids,heads,z.truncated)
                         stat.replays+=1
                     }

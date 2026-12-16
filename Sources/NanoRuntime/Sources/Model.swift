@@ -129,9 +129,9 @@ struct Recognizer {
     private let projection: MLModel
     let prefill: MLModel
     let step: MLModel
-    let timer: WordTimer
+    let timer: WordTimer?
 
-    init(directory: URL, encoderURL: URL, projectionURL: URL, decoderURL: URL, boundaryURL: URL, trial:Trial?=nil,frontier:URL?=nil) throws {
+    init(directory: URL, encoderURL: URL, projectionURL: URL, decoderURL: URL, boundaryURL: URL?, trial:Trial?=nil,frontier:URL?=nil) throws {
         func load(_ url: URL, _ name: String? = nil) throws -> MLModel {
             let config = MLModelConfiguration()
             config.computeUnits = .cpuAndNeuralEngine
@@ -148,10 +148,14 @@ struct Recognizer {
             let original=opt.decoder=="main"
             step=try MLModel(contentsOf:original ? decoderURL:url,configuration:cc)
         }else{step=try load(decoderURL,"main")}
-        timer = try WordTimer(directory: directory, boundaryURL: boundaryURL)
+        if let boundaryURL {
+            timer = try WordTimer(directory: directory, boundaryURL: boundaryURL)
+        } else {
+            timer = nil
+        }
     }
 
-    func encode(_ mel: [Float], _ window: Window, chosen:MLModel?=nil) throws -> ([String: MLMultiArray], TimingInput) {
+    func encode(_ mel: [Float], _ window: Window, chosen:MLModel?=nil, includeTiming: Bool = true) throws -> ([String: MLMultiArray], TimingInput?) {
         guard mel.count == window.frames * 128 else { throw ExampleError("Unexpected mel length") }
         let x = try zeros([1, window.slots, 128], .float32)
         let mask = try zeros([1, window.slots], .float32)
@@ -177,10 +181,15 @@ struct Recognizer {
         let cross = try predict(projection, ["encoder_hidden": padded])
         let bias = try zeros([1, 438], .float16)
         for t in window.validEncoder..<438 { bias[t] = NSNumber(value: -10000) }
-        let dims = [1, window.encoderSlots, 768]
-        let timing = TimingInput(window: window, features: x, mask: mask,
+        let timing: TimingInput?
+        if includeTiming {
+            let dims = [1, window.encoderSlots, 768]
+            timing = TimingInput(window: window, features: x, mask: mask,
                                  timestampHidden: try output(encoded, "timestamp_hidden", dims),
                                  boundaryHidden: try output(encoded, "boundary_hidden", dims))
+        } else {
+            timing = nil
+        }
         let context = [
             "cross_keys": try output(cross, "cross_keys", [4, 8, 128, 438]),
             "cross_values": try output(cross, "cross_values", [4, 8, 438, 128]),
@@ -189,9 +198,9 @@ struct Recognizer {
         return (context, timing)
     }
 
-    func decode(_ mel: [Float], window: Window, prompt: [Int], chosen:MLModel?=nil,stock:MLModel?=nil) throws -> (Recognition, TimingInput) {
+    func decode(_ mel: [Float], window: Window, prompt: [Int], chosen:MLModel?=nil,stock:MLModel?=nil, includeTiming: Bool = true) throws -> (Recognition, TimingInput?) {
         guard prompt.count == 6 else { throw ExampleError("Expected a six-token prompt") }
-        let (cross, timing) = try autoreleasepool { try encode(mel, window,chosen:chosen) }
+        let (cross, timing) = try autoreleasepool { try encode(mel, window, chosen: chosen, includeTiming: includeTiming) }
         let state = try DecoderCache()
         let prefix = try zeros([6], .int32)
         for i in prompt.indices { prefix[i] = NSNumber(value: prompt[i]) }
@@ -332,7 +341,7 @@ extension Recognizer {
     func partial(_ mel: [Float], window: Window, prompt: [Int], prior: [Int],
                  verifier: DraftVerifier?, width: Int) throws -> (ids: [Int], accepted: Int, capped: Bool) {
         guard prompt.count == 6 && prior.count <= 345 else { throw ExampleError("Bad prefix") }
-        let cross = try autoreleasepool { try encode(mel,window).0 }
+        let cross = try autoreleasepool { try encode(mel, window, includeTiming: false).0 }
         let state = try DecoderCache()
         let pair: (Int, Int) = try autoreleasepool {
             if let verifier, prior.count >= 4 {

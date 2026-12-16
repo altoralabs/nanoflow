@@ -114,7 +114,7 @@ public final class NanoRuntime {
                 return try done.map { ($0.clip.id, try NanoResult($0.x)) }
             }
         case .single:
-            let forward = try Forward(mac ? "b" : "x", root: root)
+            let forward = try Forward(mac ? "b" : "x", root: root, loadTiming: computeTimestamps)
             _ = try forward.v.prompt(language, style: styleName)
             recognize = { clips in
                 try clips.map { item in
@@ -127,23 +127,23 @@ public final class NanoRuntime {
             }
         case .original:
             func file(_ n: String) -> URL { model.appendingPathComponent(n + ".mlmodelc") }
-            let vocab = try Vocabulary(directory: model)
+            let vocab = try Vocabulary(directory: model, loadTiming: computeTimestamps)
             let prompt = try vocab.prompt(language, style: styleName)
             let frontend = try Frontend(directory: model)
             let engine = try Recognizer(directory: model, encoderURL: file("CohereEncoder"),
                 projectionURL: file("NanoCrossKV"), decoderURL: file("NanoDecoderStep"),
-                boundaryURL: file("NanoBoundary"))
+                boundaryURL: computeTimestamps ? file("NanoBoundary") : nil)
             recognize = { clips in
                 try clips.map { item in
                     try autoreleasepool {
                         try check(0)
                         let window = try Window(samples: item.frames)
                         let mel = try frontend.features(item.pcm, window: window)
-                        let (answer, heads) = try engine.decode(mel, window: window, prompt: prompt)
+                        let (answer, heads) = try engine.decode(mel, window: window, prompt: prompt, includeTiming: computeTimestamps)
                         try require(!answer.truncated, "Original hit its token limit")
                         let transcript = try vocab.transcript(answer.ids)
-                        if computeTimestamps {
-                            let timing = engine.timer.align(heads, words: vocab.timing.targets(transcript, language: language))
+                        if computeTimestamps, let heads, let timer = engine.timer, let timingVocab = vocab.timing {
+                            let timing = timer.align(heads, words: timingVocab.targets(transcript, language: language))
                             try require((timing.warning ?? "").isEmpty, "Alignment warning")
                             let words = timing.words.map {
                                 NanoResult.Word(text: $0.text, start: $0.start, end: $0.end)

@@ -87,6 +87,18 @@ if [[ ! -f "$APP_SUPPORT_MODEL_DIR/profile.txt" ]] && [[ -f "$REPO_ROOT/models/c
   done
 fi
 
+# 3b. Ensure a persistent local signing certificate exists if the Mac has no Apple Developer cert,
+#     so macOS preserves Accessibility and Microphone permissions across future `git pull && ./Scripts/install.sh`.
+if [[ -z "${SIGN_IDENTITY:-}" ]]; then
+  EXISTING_IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  if ! printf '%s\n' "$EXISTING_IDS" | grep -Eq '"(Developer ID Application:|Apple Development:|NanoFlow Local")'; then
+    echo ""
+    echo "==> No signing certificate found; creating one-time \"NanoFlow Local\" cert so macOS"
+    echo "    keeps your Accessibility & Microphone permissions across future updates..."
+    ./Scripts/setup-local-cert.sh || echo "Continuing with ad-hoc signing (you can re-run ./Scripts/setup-local-cert.sh later)."
+  fi
+fi
+
 # 4. Build & codesign NanoFlow.app.
 echo ""
 echo "==> Step 2/3: Building and signing NanoFlow.app..."

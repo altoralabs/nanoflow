@@ -61,7 +61,7 @@ cd nanoflow
    Optional flags & environment variables:
    - `--no-bundle-model` — omit the ~500 MB model from `NanoFlow.app` and load from `~/Library/Application Support/NanoFlow/model` instead
    - `--install-model` — copy compiled model assets into `~/Library/Application Support/NanoFlow/model`
-   - `SIGN_IDENTITY="..."` — override the auto-detected `Developer ID Application` / `Apple Development` signing identity (falls back to ad-hoc `-` signing)
+   - `SIGN_IDENTITY="..."` — override the auto-detected signing identity (`Developer ID Application` → `Apple Development` → `NanoFlow Local` → ad-hoc `-`)
 
 3. **Launch NanoFlow**:
 
@@ -84,7 +84,7 @@ NanoFlow needs two macOS permissions on first launch:
 1. **Microphone** (`System Settings → Privacy & Security → Microphone`) — to capture audio locally while you hold or lock Right Option.
 2. **Accessibility** (`System Settings → Privacy & Security → Accessibility`) — to listen for global Right Option key events and paste transcribed text into the focused app.
 
-> **Note:** Signing with a persistent `Apple Development` or `Developer ID Application` certificate keeps your Accessibility permission intact across rebuilds. Ad-hoc (`-`) builds may require re-enabling NanoFlow in Accessibility settings after rebuilding.
+> **Note:** Signing with a persistent certificate keeps your Accessibility and Microphone permissions intact across rebuilds. `./Scripts/install.sh` automatically uses your `Developer ID Application` / `Apple Development` certificate if you have one, or creates a one-time local self-signed `"NanoFlow Local"` certificate via `./Scripts/setup-local-cert.sh` (no Apple Developer account required). Ad-hoc (`-`) builds change code hash on every compile and require re-granting permissions after each update.
 
 ## Credits & License Notices
 

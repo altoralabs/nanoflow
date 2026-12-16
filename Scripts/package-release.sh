@@ -32,7 +32,7 @@ STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nanoflow-dmg.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 echo "Staging $APP_BUNDLE for DMG..."
-cp -R "$APP_BUNDLE" "$STAGE_DIR/${APP_NAME}.app"
+ditto "$APP_BUNDLE" "$STAGE_DIR/${APP_NAME}.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 rm -f "$DMG_PATH" "$SHA_PATH"

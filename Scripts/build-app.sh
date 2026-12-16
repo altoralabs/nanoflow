@@ -79,6 +79,9 @@ detect_sign_identity() {
   if [[ -z "$line" ]]; then
     line="$(printf '%s\n' "$identities" | grep '"Apple Development:' | head -n 1 || true)"
   fi
+  if [[ -z "$line" ]]; then
+    line="$(printf '%s\n' "$identities" | grep '"NanoFlow Local"' | head -n 1 || true)"
+  fi
 
   if [[ -n "$line" ]]; then
     hash="$(printf '%s\n' "$line" | awk '{print $2}')"
@@ -89,6 +92,13 @@ detect_sign_identity() {
   fi
 
   printf '%s\n' "-"
+}
+
+is_apple_issued_identity() {
+  local identity="$1"
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  printf '%s\n' "$identities" | grep -F "$identity" | grep -Eq '"(Developer ID Application|Apple Development):'
 }
 
 # 1. Build release binary.
@@ -153,9 +163,12 @@ ENTITLEMENTS="Resources/NanoFlow.entitlements"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "Signing $APP_BUNDLE with ad-hoc identity (-)..."
   codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$APP_BUNDLE"
-else
-  echo "Signing $APP_BUNDLE with identity $IDENTITY (hardened runtime)..."
+elif is_apple_issued_identity "$IDENTITY"; then
+  echo "Signing $APP_BUNDLE with Apple identity $IDENTITY (hardened runtime)..."
   codesign --force --deep --options runtime --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP_BUNDLE"
+else
+  echo "Signing $APP_BUNDLE with local identity $IDENTITY (persistent permissions)..."
+  codesign --force --deep --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP_BUNDLE"
 fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"
@@ -163,7 +176,7 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 echo ""
 echo "Built: $REPO_ROOT/$APP_BUNDLE"
 if [[ "$IDENTITY" == "-" ]]; then
-  echo "Tip: Set SIGN_IDENTITY (or install an Apple Development / Developer ID certificate)"
-  echo "     so macOS Accessibility permissions persist across rebuilds."
+  echo "Tip: Run ./Scripts/setup-local-cert.sh once so macOS preserves Accessibility &"
+  echo "     Microphone permissions across rebuilds (no Apple Developer account needed)."
 fi
 echo "Launch with: open $APP_BUNDLE"

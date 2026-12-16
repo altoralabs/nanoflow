@@ -114,6 +114,16 @@ cp "$BINARY_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
+# SwiftPM stamps LC_BUILD_VERSION sdk=15.0 even when compiling against newer macOS SDKs,
+# which forces macOS 26+ into Sequoia compatibility mode (disabling Liquid Glass).
+# Stamp the active Xcode SDK version so macOS 26+ renders native Liquid Glass UI.
+SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || true)"
+if [[ -n "$SDK_VER" ]] && command -v vtool >/dev/null 2>&1; then
+  vtool -set-build-version macos 15.0 "$SDK_VER" -replace \
+    -output "$APP_BUNDLE/Contents/MacOS/$APP_NAME" \
+    "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+fi
+
 if [[ "$BUNDLE_MODEL" -eq 1 ]]; then
   if [[ -f "$COMPILED_MODEL_DIR/profile.txt" ]]; then
     echo "Bundling compiled model from $COMPILED_MODEL_DIR..."

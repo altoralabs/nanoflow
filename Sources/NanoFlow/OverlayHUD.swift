@@ -344,28 +344,6 @@ private struct OverlayPillView: View {
 
     var body: some View {
         ZStack {
-            pillBody
-                .scaleEffect(model.isVisible ? 1.0 : 0.96)
-                .offset(y: model.isVisible ? 0 : 4)
-                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.displayedState)
-                .animation(.easeOut(duration: 0.18), value: model.isVisible)
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, topPadding)
-        .padding(.bottom, bottomPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.colorScheme, .dark)
-    }
-
-    @ViewBuilder
-    private var pillBody: some View {
-        if #available(macOS 26.0, *) {
-            pillContent
-                .frame(height: pillHeight)
-                .padding(.horizontal, 14)
-                .glassEffect(.regular.tint(.black.opacity(0.35)), in: .capsule)
-                .shadow(color: .black.opacity(0.32), radius: 12, x: 0, y: 5)
-        } else {
             pillContent
                 .frame(height: pillHeight)
                 .padding(.horizontal, 14)
@@ -383,7 +361,16 @@ private struct OverlayPillView: View {
                 }
                 .shadow(color: .black.opacity(0.40), radius: 14, x: 0, y: 6)
                 .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 1)
+                .scaleEffect(model.isVisible ? 1.0 : 0.96)
+                .offset(y: model.isVisible ? 0 : 4)
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.displayedState)
+                .animation(.easeOut(duration: 0.18), value: model.isVisible)
         }
+        .padding(.horizontal, 24)
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder

@@ -270,16 +270,7 @@ private struct VocabularyEditorView: View {
 
             Spacer()
 
-            Toggle(isOn: Binding(
-                get: { entry.autoMatchSimilar },
-                set: { _ in manager.toggleAutoMatch(id: entry.id) }
-            )) {
-                Label("Auto", systemImage: "sparkles")
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .disabled(!entry.isEnabled)
-            .help("Automatically match similar sounds & spellings")
+            autoMatchToggle(for: entry)
 
             Button {
                 editingEntry = entry
@@ -296,6 +287,36 @@ private struct VocabularyEditorView: View {
             }
             .buttonStyle(.borderless)
             .help("Delete")
+        }
+    }
+
+    @ViewBuilder
+    private func autoMatchToggle(for entry: VocabularyEntry) -> some View {
+        let isOn = entry.autoMatchSimilar && entry.isEnabled
+        if #available(macOS 26.0, *) {
+            Button {
+                manager.toggleAutoMatch(id: entry.id)
+            } label: {
+                Label("Auto", systemImage: "sparkles")
+                    .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+            .disabled(!entry.isEnabled)
+            .help(entry.autoMatchSimilar
+                ? "Auto-matching similar sounds & spellings (click to turn off)"
+                : "Only matching exact word & aliases (click to enable auto-match)")
+        } else {
+            Toggle(isOn: Binding(
+                get: { entry.autoMatchSimilar },
+                set: { _ in manager.toggleAutoMatch(id: entry.id) }
+            )) {
+                Label("Auto", systemImage: "sparkles")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .disabled(!entry.isEnabled)
+            .help("Automatically match similar sounds & spellings")
         }
     }
 

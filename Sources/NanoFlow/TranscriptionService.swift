@@ -60,13 +60,15 @@ public final class TranscriptionService: @unchecked Sendable {
             }
         }
 
-        if let resourceURL = Bundle.main.resourceURL {
-            candidates.append(resourceURL.appendingPathComponent("model", isDirectory: true))
-        }
-
+        // Prefer the stable Application Support model directory when present so rebuilding or
+        // moving NanoFlow.app preserves Core ML's E5/ANE compiled cache (~1s load vs ~50s AOT recompile).
         let appSupportModel = fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/NanoFlow/model", isDirectory: true)
         candidates.append(appSupportModel)
+
+        if let resourceURL = Bundle.main.resourceURL {
+            candidates.append(resourceURL.appendingPathComponent("model", isDirectory: true))
+        }
 
         let cwdModel = URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
             .appendingPathComponent("models/compiled-m5", isDirectory: true)

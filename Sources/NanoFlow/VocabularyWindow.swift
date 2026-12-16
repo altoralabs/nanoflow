@@ -728,7 +728,7 @@ private struct SettingsTabView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Smart Formatting (Apple Intelligence)")
                         Text(smartSupported
-                            ? "Lightly polishes punctuation, lists, and custom vocabulary on-device."
+                            ? "Formats punctuation, emails, bullet lists, spoken emojis, and custom vocabulary on-device."
                             : SmartFormatter.availabilitySummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)

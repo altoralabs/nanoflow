@@ -60,7 +60,8 @@ copy_model_assets() {
   mkdir -p "$dst"
   for item in profile.txt data compare LICENSE NOTICE notices; do
     if [[ -e "$src/$item" ]]; then
-      cp -R "$src/$item" "$dst/$item"
+      # Preserve timestamps (-p) so Core ML's E5/ANE cache stays valid across rebuilds.
+      cp -Rp "$src/$item" "$dst/$item"
     fi
   done
 }

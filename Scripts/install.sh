@@ -73,12 +73,26 @@ fi
 echo "==> Step 1/3: Ensuring Core ML model is compiled..."
 ./Scripts/setup-model.sh
 
-# 3. Build & codesign NanoFlow.app.
+# 3. Ensure a stable copy of the compiled model exists in Application Support so future
+#    app rebuilds hit Core ML's E5/ANE cache instead of triggering a ~45s ANE recompile.
+APP_SUPPORT_MODEL_DIR="$HOME/Library/Application Support/NanoFlow/model"
+if [[ ! -f "$APP_SUPPORT_MODEL_DIR/profile.txt" ]] && [[ -f "$REPO_ROOT/models/compiled-m5/profile.txt" ]]; then
+  echo ""
+  echo "==> Installing stable model cache to $APP_SUPPORT_MODEL_DIR..."
+  mkdir -p "$APP_SUPPORT_MODEL_DIR"
+  for item in profile.txt data compare LICENSE NOTICE notices; do
+    if [[ -e "$REPO_ROOT/models/compiled-m5/$item" ]]; then
+      cp -Rp "$REPO_ROOT/models/compiled-m5/$item" "$APP_SUPPORT_MODEL_DIR/$item"
+    fi
+  done
+fi
+
+# 4. Build & codesign NanoFlow.app.
 echo ""
 echo "==> Step 2/3: Building and signing NanoFlow.app..."
 ./Scripts/build-app.sh
 
-# 4. Install to /Applications (optional).
+# 5. Install to /Applications (optional).
 TARGET_APP="$REPO_ROOT/dist/NanoFlow.app"
 if [[ "$INSTALL_APPLICATIONS" -eq 1 ]]; then
   echo ""
@@ -86,7 +100,7 @@ if [[ "$INSTALL_APPLICATIONS" -eq 1 ]]; then
   pkill -x NanoFlow 2>/dev/null || true
   sleep 0.3
   rm -rf "/Applications/NanoFlow.app"
-  cp -R "$REPO_ROOT/dist/NanoFlow.app" "/Applications/NanoFlow.app"
+  cp -Rp "$REPO_ROOT/dist/NanoFlow.app" "/Applications/NanoFlow.app"
   TARGET_APP="/Applications/NanoFlow.app"
 else
   echo ""

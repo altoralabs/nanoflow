@@ -122,7 +122,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         language: String = "en",
         hotkey: HotkeyChoice = .rightOption,
         cleanTranscripts: Bool = true,
-        smartFormatting: Bool = false,
+        smartFormatting: Bool = true,
         restoreClipboard: Bool = true,
         playFeedbackSounds: Bool = true,
         idleUnloadMinutes: Int = 10,
@@ -143,7 +143,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.language = try container.decodeIfPresent(String.self, forKey: .language) ?? "en"
         self.hotkey = try container.decodeIfPresent(HotkeyChoice.self, forKey: .hotkey) ?? .rightOption
         self.cleanTranscripts = try container.decodeIfPresent(Bool.self, forKey: .cleanTranscripts) ?? true
-        self.smartFormatting = try container.decodeIfPresent(Bool.self, forKey: .smartFormatting) ?? false
+        self.smartFormatting = try container.decodeIfPresent(Bool.self, forKey: .smartFormatting) ?? true
         self.restoreClipboard = try container.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? true
         self.playFeedbackSounds = try container.decodeIfPresent(Bool.self, forKey: .playFeedbackSounds) ?? true
         self.idleUnloadMinutes = try container.decodeIfPresent(Int.self, forKey: .idleUnloadMinutes) ?? 10

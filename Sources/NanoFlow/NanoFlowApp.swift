@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Foundation
 import NanoFlowCore
@@ -8,6 +9,11 @@ import os
 enum NanoFlowMain {
     @MainActor
     static func main() {
+        if let testFormatOptions = TestFormatOptions.parse(arguments: CommandLine.arguments) {
+            let exitCode = TestFormatRunner.runSync(options: testFormatOptions)
+            Foundation.exit(exitCode)
+        }
+
         if let testOptions = TestWAVOptions.parse(arguments: CommandLine.arguments) {
             let exitCode = TestWAVRunner.runSync(options: testOptions)
             Foundation.exit(exitCode)
@@ -68,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var warmUpTask: Task<Void, Never>?
     private var warmUpGeneration: UInt64 = 0
     private var accessibilityPollTask: Task<Void, Never>?
+    private var smartFormatterWarmLoopTask: Task<Void, Never>?
+    private var activeFormattingContext: FormattingContext = .general
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -144,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         accessibilityPollTask?.cancel()
         accessibilityPollTask = nil
+        stopSmartFormatterKeepWarmLoop()
         warmUpTask?.cancel()
         warmUpTask = nil
         hotkeyMonitor.stop()
@@ -176,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         if !next.smartFormatting && previous.smartFormatting {
+            stopSmartFormatterKeepWarmLoop()
             let formatter = smartFormatter
             Task { await formatter.unload() }
         }
@@ -210,14 +220,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Immediately start reloading Core ML on hotkey press if it unloaded while idle.
         ensureModelWarming()
 
-        // Prewarm Apple on-device Smart Formatting session while the user speaks.
+        // Prewarm Apple on-device Smart Formatting session for the active app while the user speaks.
         if settings.smartFormatting && SmartFormatter.isSupportedOnThisMac {
+            let context = currentFormattingContext()
             let vocabHints = VocabularyProcessor.promptHintList(from: vocabularyManager.entries)
             let formatter = smartFormatter
             Task {
-                await formatter.prewarm(vocabulary: vocabHints)
+                await formatter.prewarm(context: context, vocabulary: vocabHints)
             }
         }
+    }
+
+    private func currentFormattingContext() -> FormattingContext {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication else {
+            return .general
+        }
+        let windowTitle = Self.focusedWindowTitle(for: frontmost.processIdentifier)
+        return FormattingContext.infer(
+            bundleIdentifier: frontmost.bundleIdentifier,
+            windowTitle: windowTitle
+        )
+    }
+
+    private static func focusedWindowTitle(for pid: pid_t) -> String? {
+        guard AXIsProcessTrusted() else { return nil }
+        let appElement = AXUIElementCreateApplication(pid)
+        var focusedWindowRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            appElement,
+            kAXFocusedWindowAttribute as CFString,
+            &focusedWindowRef
+        ) == .success, let focusedWindowRef else {
+            return nil
+        }
+        let windowElement = focusedWindowRef as! AXUIElement
+        var titleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            windowElement,
+            kAXTitleAttribute as CFString,
+            &titleRef
+        ) == .success else {
+            return nil
+        }
+        return titleRef as? String
+    }
+
+    /// Keeps Apple's on-device model loaded while the user speaks.
+    /// macOS's `modelmanagerd` unloads the system model after ~6 seconds of inactivity,
+    /// so refreshing `prewarm()` every 4.5 s during active recording prevents cold-start
+    /// latency on longer or locked dictations while using zero resources when idle.
+    private func startSmartFormatterKeepWarmLoop(context: FormattingContext) {
+        stopSmartFormatterKeepWarmLoop()
+        guard settings.smartFormatting && SmartFormatter.isSupportedOnThisMac else { return }
+
+        let vocabHints = VocabularyProcessor.promptHintList(from: vocabularyManager.entries)
+        let formatter = smartFormatter
+        smartFormatterWarmLoopTask = Task {
+            await formatter.prewarm(context: context, vocabulary: vocabHints)
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(4500))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                await formatter.prewarm(context: context, vocabulary: vocabHints, force: true)
+            }
+        }
+    }
+
+    private func stopSmartFormatterKeepWarmLoop() {
+        smartFormatterWarmLoopTask?.cancel()
+        smartFormatterWarmLoopTask = nil
     }
 
     private func ensureModelWarming() {
@@ -438,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         smartFormatItem.isEnabled = smartFormatSupported
         smartFormatItem.state = (smartFormatSupported && settings.smartFormatting) ? .on : .off
         smartFormatItem.toolTip = smartFormatSupported
-            ? "Lightly formats punctuation, lists, and custom vocabulary on-device using Apple Intelligence"
+            ? "Formats punctuation, emails, bullet lists, spoken emojis, and custom vocabulary on-device using Apple Intelligence"
             : SmartFormatter.availabilitySummary
         statusMenu.addItem(smartFormatItem)
 
@@ -762,11 +836,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         do {
             try audioRecorder.start()
+            activeFormattingContext = currentFormattingContext()
+            startSmartFormatterKeepWarmLoop(context: activeFormattingContext)
             dictationState = .recording(locked: locked)
             overlayHUD.update(state: .recording(locked: locked))
             playFeedbackSound(named: locked ? "Pop" : "Tink")
             refreshStatusItem()
         } catch {
+            stopSmartFormatterKeepWarmLoop()
             dictationState = .idle
             hotkeyMonitor.resetState()
             overlayHUD.update(state: .error(Self.formatHUDError(error)))
@@ -776,6 +853,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func cancelRecording() {
         guard case .recording = dictationState else { return }
+        stopSmartFormatterKeepWarmLoop()
         audioRecorder.cancel()
         transcriptionService.rescheduleIdleUnload()
         dictationState = .idle
@@ -785,6 +863,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func stopRecordingAndTranscribe() {
         guard case .recording = dictationState else { return }
+        stopSmartFormatterKeepWarmLoop()
         let samples = audioRecorder.stop()
 
         if AudioChunker.isEffectivelySilent(samples) {
@@ -812,6 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let language = settings.language
         let clean = settings.cleanTranscripts
         let useSmartFormatting = settings.smartFormatting && SmartFormatter.isSupportedOnThisMac
+        let formattingContext = activeFormattingContext
         let restoreClipboard = settings.restoreClipboard
         let vocabEntries = vocabularyManager.entries
         let vocabHints = VocabularyProcessor.promptHintList(from: vocabEntries)
@@ -837,7 +917,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 var finalText = VocabularyProcessor.apply(to: rawText, entries: vocabEntries)
 
                 if useSmartFormatting && !finalText.isEmpty {
-                    let formatted = await formatter.format(finalText, vocabulary: vocabHints)
+                    let formatted = await formatter.format(
+                        finalText,
+                        context: formattingContext,
+                        vocabulary: vocabHints
+                    )
                     // Re-apply deterministic vocabulary rules after LLM formatting so aliases always win.
                     finalText = VocabularyProcessor.apply(to: formatted, entries: vocabEntries)
                 }
@@ -902,6 +986,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let endIndex = raw.index(raw.startIndex, offsetBy: 63)
         return String(raw[..<endIndex]) + "…"
+    }
+}
+
+// MARK: - CLI --test-format Mode
+
+private struct TestFormatOptions: Sendable {
+    let text: String
+    let context: FormattingContext
+    let prewarm: Bool
+
+    static func parse(arguments: [String]) -> TestFormatOptions? {
+        var text: String?
+        var context: FormattingContext = .general
+        var prewarm = true
+
+        var index = 1
+        while index < arguments.count {
+            let arg = arguments[index]
+            switch arg {
+            case "--test-format":
+                if index + 1 < arguments.count {
+                    text = arguments[index + 1]
+                    index += 2
+                } else {
+                    fputs("Error: --test-format requires a transcript string.\n", stderr)
+                    Foundation.exit(2)
+                }
+            case "--context":
+                if index + 1 < arguments.count {
+                    let raw = arguments[index + 1].lowercased()
+                    guard let parsed = FormattingContext(rawValue: raw) else {
+                        fputs("Error: invalid --context '\(raw)'. Choose general, email, chat, or code.\n", stderr)
+                        Foundation.exit(2)
+                    }
+                    context = parsed
+                    index += 2
+                } else {
+                    fputs("Error: --context requires a value.\n", stderr)
+                    Foundation.exit(2)
+                }
+            case "--cold":
+                prewarm = false
+                index += 1
+            default:
+                index += 1
+            }
+        }
+
+        guard let text else { return nil }
+        return TestFormatOptions(text: text, context: context, prewarm: prewarm)
+    }
+}
+
+private enum TestFormatRunner {
+    static func runSync(options: TestFormatOptions) -> Int32 {
+        let semaphore = DispatchSemaphore(value: 0)
+        let exitCodeLock = OSAllocatedUnfairLock<Int32>(initialState: 1)
+
+        Task.detached(priority: .userInitiated) {
+            let code = await runAsync(options: options)
+            exitCodeLock.withLock { $0 = code }
+            semaphore.signal()
+        }
+
+        semaphore.wait()
+        fflush(stdout)
+        fflush(stderr)
+        return exitCodeLock.withLock { $0 }
+    }
+
+    private static func runAsync(options: TestFormatOptions) async -> Int32 {
+        print("Apple Intelligence: \(SmartFormatter.availabilitySummary)")
+        let formatter = SmartFormatter()
+        let vocabEntries = VocabularyStore.load()
+        let vocabHints = VocabularyProcessor.promptHintList(from: vocabEntries)
+        let clock = ContinuousClock()
+
+        if options.prewarm {
+            let prewarmStart = clock.now
+            await formatter.prewarm(context: options.context, vocabulary: vocabHints, force: true)
+            // Brief settle pause simulating user speaking while prewarm runs in modelmanagerd.
+            try? await Task.sleep(for: .milliseconds(800))
+            let prewarmSec = durationSeconds(clock.now - prewarmStart)
+            print(String(format: "Prewarmed (%.3fs incl. 0.8s speech window)", prewarmSec))
+        }
+
+        let start = clock.now
+        let formatted = await formatter.format(
+            options.text,
+            context: options.context,
+            vocabulary: vocabHints
+        )
+        let elapsed = durationSeconds(clock.now - start)
+
+        print(String(format: "Context: %@ · Format latency: %.3fs", options.context.rawValue, elapsed))
+        print("Output:\n\(formatted)")
+        return 0
+    }
+
+    private static func durationSeconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
 

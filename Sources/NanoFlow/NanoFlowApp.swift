@@ -357,9 +357,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .authorized:
             refreshStatusItem()
         case .notDetermined:
+            NSApp.activate(ignoringOtherApps: true)
             Task { @MainActor [weak self] in
-                _ = await AudioRecorder.requestAccess()
+                let granted = await AudioRecorder.requestAccess()
                 self?.refreshStatusItem()
+                if !granted, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                    NSWorkspace.shared.open(url)
+                }
             }
         case .denied, .restricted:
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {

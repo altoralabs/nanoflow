@@ -138,12 +138,13 @@ fi
 
 # 3. Codesign .app bundle.
 IDENTITY="$(detect_sign_identity)"
+ENTITLEMENTS="Resources/NanoFlow.entitlements"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "Signing $APP_BUNDLE with ad-hoc identity (-)..."
-  codesign --force --deep --sign - "$APP_BUNDLE"
+  codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$APP_BUNDLE"
 else
   echo "Signing $APP_BUNDLE with identity $IDENTITY (hardened runtime)..."
-  codesign --force --deep --options runtime --sign "$IDENTITY" "$APP_BUNDLE"
+  codesign --force --deep --options runtime --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP_BUNDLE"
 fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"

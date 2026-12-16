@@ -1,0 +1,281 @@
+{
+ "configs": {
+  "a": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "main",
+   "graph": "origin",
+   "handles": 1,
+   "hints": 0,
+   "style": -1
+  },
+  "b": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "crossSmall",
+   "graph": "resid",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "c": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "tiny",
+   "graph": "mixed",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "d": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 197
+  },
+  "e": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "main",
+   "graph": "origin",
+   "handles": 3,
+   "hints": 0,
+   "style": -1
+  },
+  "f": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "fresh",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "g": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 0
+  },
+  "h": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "main",
+   "graph": "origin",
+   "handles": 1,
+   "hints": 0,
+   "style": 69
+  },
+  "j": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 1,
+   "hints": 0,
+   "style": 69
+  },
+  "k": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "main",
+   "graph": "origin",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "l": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "fresh",
+   "handles": 1,
+   "hints": 0,
+   "style": 69
+  },
+  "m": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byCross",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "n": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 2,
+   "hints": 0,
+   "style": 69
+  },
+  "p": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "r": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "crossLarge",
+   "graph": "resid",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "s": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 5
+  },
+  "t": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 68
+  },
+  "u": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "fresh",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 65
+  },
+  "v": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "phase",
+   "graph": "phase",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "w": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "word",
+   "graph": "word",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "x": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "crossLarge",
+   "graph": "mixed",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  },
+  "y": {
+   "alternate": [],
+   "backend": "default",
+   "decoder": "tiny",
+   "graph": "byBoth",
+   "handles": 3,
+   "hints": 0,
+   "style": 69
+  }
+ },
+ "variants": {
+  "compact": [
+   1,
+   1,
+   0,
+   192,
+   128
+  ],
+  "crossLarge": [
+   1,
+   1,
+   0,
+   448,
+   352
+  ],
+  "crossMedium": [
+   1,
+   1,
+   0,
+   192,
+   129
+  ],
+  "crossSmall": [
+   1,
+   1,
+   0,
+   64,
+   65
+  ],
+  "fresh": [
+   1,
+   1,
+   0,
+   438,
+   352
+  ],
+  "main": [
+   0,
+   0,
+   0,
+   438,
+   352
+  ],
+  "narrow": [
+   1,
+   1,
+   0,
+   192,
+   352
+  ],
+  "phase": [
+   0,
+   1,
+   0,
+   438,
+   352
+  ],
+  "short": [
+   1,
+   1,
+   0,
+   64,
+   352
+  ],
+  "tiny": [
+   1,
+   1,
+   0,
+   64,
+   64
+  ],
+  "word": [
+   1,
+   0,
+   0,
+   438,
+   352
+  ]
+ }
+}

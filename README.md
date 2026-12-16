@@ -1,0 +1,66 @@
+# NanoFlow
+
+Lightweight, 100% local macOS dictation powered by [Whisper Notes' Core ML conversion](https://huggingface.co/whispernotes/cohere-transcribe-2-nano-coreml) of **Cohere Transcribe 2 Nano**.
+
+NanoFlow runs as a quiet menu bar utility on Apple Silicon—no cloud APIs, no telemetry, and no background server processes.
+
+## Requirements
+
+- Apple Silicon Mac (`arm64`)
+- macOS 15 or later
+- Xcode with Swift 6 and `coremlcompiler`
+- Python 3.9+ (standard library only, used during one-time model compilation)
+
+## Controls
+
+| Gesture | Action |
+| --- | --- |
+| **Hold Right Option (`⌥`)** | Push-to-talk dictation; release to transcribe and paste into the active app |
+| **Double-tap Right Option (`⌥⌥`)** | Hands-free locked dictation |
+| **Tap Right Option (`⌥`)** *(while locked)* | Stop recording, transcribe, and paste |
+| **`Esc`** *(while recording)* | Cancel recording without pasting |
+| **Right Option + any key** | Auto-cancels dictation so normal `⌥` shortcuts still work |
+
+## Quickstart
+
+1. **Download and compile the Core ML model** (one-time setup):
+
+   ```sh
+   ./Scripts/setup-model.sh
+   ```
+
+   Pass `--force` to recompile `models/compiled-m5`, or `--install` to also copy the compiled model into `~/Library/Application Support/NanoFlow/model`.
+
+2. **Build and sign `dist/NanoFlow.app`**:
+
+   ```sh
+   ./Scripts/build-app.sh
+   ```
+
+   Optional flags & environment variables:
+   - `--no-bundle-model` — omit the ~500 MB model from `NanoFlow.app` and load from `~/Library/Application Support/NanoFlow/model` instead
+   - `--install-model` — copy compiled model assets into `~/Library/Application Support/NanoFlow/model`
+   - `SIGN_IDENTITY="..."` — override the auto-detected `Developer ID Application` / `Apple Development` signing identity (falls back to ad-hoc `-` signing)
+
+3. **Launch NanoFlow**:
+
+   ```sh
+   open dist/NanoFlow.app
+   ```
+
+## Permissions
+
+NanoFlow needs two macOS permissions on first launch:
+
+1. **Microphone** (`System Settings → Privacy & Security → Microphone`) — to capture audio locally while you hold or lock Right Option.
+2. **Accessibility** (`System Settings → Privacy & Security → Accessibility`) — to listen for global Right Option key events and paste transcribed text into the focused app.
+
+> **Note:** Signing with a persistent `Apple Development` or `Developer ID Application` certificate keeps your Accessibility permission intact across rebuilds. Ad-hoc (`-`) builds may require re-enabling NanoFlow in Accessibility settings after rebuilding.
+
+## Credits & License Notices
+
+- **Original model:** [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) by Cohere and Cohere Labs, licensed under the **Apache License 2.0**.
+- **Core ML conversion & Swift runtime:** [Whisper Notes (`whispernotes/cohere-transcribe-2-nano-coreml`)](https://huggingface.co/whispernotes/cohere-transcribe-2-nano-coreml), Copyright 2026 Whisper Notes, licensed under the **Apache License 2.0**. Bundled verbatim with `LICENSE`, `NOTICE`, and `notices/` inside the compiled model resources (`vendor/nano-runtime/`).
+- **Additional acknowledgments** (from Whisper Notes' `NOTICE`): [typealias](https://huggingface.co/typealias/cohere-transcribe-2.0-nano-CoreML) for stateful decoder/lookup inspiration and [SYMPHONICS](https://huggingface.co/symphonics/cohere-transcribe-2.0-nano-CoreML) for Swift alignment comparison references.
+
+No endorsement by Cohere, Cohere Labs, or Whisper Notes is implied.

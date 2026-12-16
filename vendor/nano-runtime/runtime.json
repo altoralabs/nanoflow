@@ -1,0 +1,65 @@
+{
+  "base": {
+    "archive_sha256": "978146f4df1c52f6ea76775f37abbeb07a6067a3c899604d73b495ec64ad60cd",
+    "model": {
+      "CohereEncoder.mlpackage/Data/com.apple.CoreML/model.mlmodel": "41e42c3384a440dbcb41702c6ac7533eb3640a89b7100f7ebd3ce7256f8516a3",
+      "CohereEncoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "b8240e7ef59fd48ecc8aaabca461d33fb1e88f2b8ab156e77e3ab212c5d84f35",
+      "CohereEncoder.mlpackage/Manifest.json": "d3d8d38d08877ca8ca83c3a2a6b15ba0035280a97de492094e58dce146878a20",
+      "NanoBoundary.mlpackage/Data/com.apple.CoreML/model.mlmodel": "26b2eb3c45ffe88c3c3a5ee344ffc9982531cba887335d5b599550716b89fca2",
+      "NanoBoundary.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "11125af9dea59044410270dc5f4d874b2ef096fe5ad3e14414b1512560d8d6c9",
+      "NanoBoundary.mlpackage/Manifest.json": "e46bd6798782609c97b0737bec05c0196da816cb3198ef16db3ea17d7e6e48bc",
+      "NanoCTC.bf16": "cf6395a0c550f167a494b1115bd679887a3a52208d453ea59c35abdce28fb20b",
+      "NanoCrossKV.mlpackage/Data/com.apple.CoreML/model.mlmodel": "4ed15f86dbff83d1c77a7bde08a24603ca96137eea352bbf25865fbadb7c25ab",
+      "NanoCrossKV.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "8e49142dc4a06dd12d33ea3d9a46464e09a85af5204994a7d4a270801980593d",
+      "NanoCrossKV.mlpackage/Manifest.json": "fefee8ccc1c1744f565d46c43372e33e73d2f85b266e20722bd1bc55ab76a827",
+      "NanoDecoderStep.mlpackage/Data/com.apple.CoreML/model.mlmodel": "0a2f155908abb840e96b3640c62019defa4a9452d4871df9ccf4bbcaa5b8c85a",
+      "NanoDecoderStep.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "3117ac87ef64128f80d73f519bd2e2f0238086989f8740f491d21bfa76a5bbed",
+      "NanoDecoderStep.mlpackage/Manifest.json": "dc35a50b088e3798d0005ae8e0dcc5aa7ad67a3e05f4de8df7357a67de812fc7",
+      "cohere_v2.json": "76bacd47f0e708a028eab0944ade8542c8f3f211478ec245e2b4d63f095cccfc",
+      "ctc_vocab.json": "755f95eaab1b9c7b3c503528e747dc2c2cd1dad36c85fc45a093ec3a68d51803",
+      "mel_filters.bin": "9bff6b60ff55c81c7ed8cc2685ad51db2bd6d4da183c2527767b7c85544ac4c9",
+      "tokenizer.json": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
+    },
+    "url": "https://huggingface.co/whispernotes/cohere-transcribe-2-nano-coreml/resolve/212777cb7025541cf20a715c95cfd022e6ad11d1/cohere-transcribe-2-nano-coreml.zip"
+  },
+  "conversion": "Whisper Notes",
+  "decoder_weight_sha256": "3117ac87ef64128f80d73f519bd2e2f0238086989f8740f491d21bfa76a5bbed",
+  "graph_origin": "Independent graph specializations of the original Whisper Notes decoder",
+  "model": "CohereLabs/cohere-transcribe-2.0-nano",
+  "original_github_revision": "44f8bd306f2b10470fe2d51ee70580cdd73c0e7e",
+  "profiles": {
+    "A14": {
+      "batch": "1",
+      "batch_function": "cross2",
+      "functions": 18,
+      "lanes": 2,
+      "overlap": 6,
+      "shape": [
+        2,
+        448,
+        352,
+        1
+      ],
+      "single": "x",
+      "spec_sha256": "6276a36eb7fb04c5a87b38030447f07e58a36e181fa428c6f62f9f8b0e026522"
+    },
+    "M5": {
+      "batch": "2",
+      "batch_function": "cross6",
+      "functions": 21,
+      "lanes": 6,
+      "overlap": 6,
+      "shape": [
+        6,
+        448,
+        352,
+        1
+      ],
+      "single": "b",
+      "spec_sha256": "07a71c3ae98f9f1bc981431eff36286fcbfa776c2516861b42d4cbef5e620110"
+    }
+  },
+  "source_manifest_sha256": "ed332b5c38222502c8b05978391df91bf7e26e94e176a6085392e377c76d3db0",
+  "version": "2",
+  "weight_changes": []
+}

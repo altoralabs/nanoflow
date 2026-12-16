@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+build/
+dist/
+models/
+*.app/
+*.dmg
+.DS_Store

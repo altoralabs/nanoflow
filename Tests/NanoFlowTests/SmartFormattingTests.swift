@@ -191,6 +191,40 @@ final class SmartFormattingTests: XCTestCase {
             input: "one two three four five six seven eight nine ten eleven twelve thirteen fourteen",
             output: "One two three."
         ))
+
+        // Regression: rejects regurgitated prompt / unrelated hallucination on short input.
+        XCTAssertFalse(SmartFormattingGuardrails.isPlausibleEdit(
+            input: "How are you?",
+            output: "Hi Sam,\n\nWhen are we meeting?\n\nThanks,\nAlex"
+        ))
+        XCTAssertTrue(SmartFormattingGuardrails.shouldSkipLLM(for: "How are you?"))
+        XCTAssertTrue(SmartFormattingGuardrails.shouldSkipLLM(for: "What is it?"))
+    }
+
+    func testEmailLayoutProcessor() {
+        XCTAssertEqual(
+            EmailLayoutProcessor.apply(
+                to: "Dear Jan, when are we gonna meet again? Can you send me a GCAL link? Thanks, Caden.",
+                context: .email
+            ),
+            "Dear Jan,\n\nWhen are we gonna meet again? Can you send me a GCAL link?\n\nThanks,\nCaden"
+        )
+        XCTAssertEqual(
+            EmailLayoutProcessor.apply(
+                to: "Hi Alex, just following up on the contract. Best, Caden.",
+                context: .general
+            ),
+            "Hi Alex,\n\nJust following up on the contract.\n\nBest,\nCaden"
+        )
+        // Casual short chat message should NOT become a multi-line email.
+        XCTAssertEqual(
+            EmailLayoutProcessor.apply(to: "Hey Sarah, how are you?", context: .chat),
+            "Hey Sarah, how are you?"
+        )
+        XCTAssertEqual(
+            EmailLayoutProcessor.apply(to: "How are you?", context: .email),
+            "How are you?"
+        )
     }
 
     func testUnambiguousCodingHomophones() {

@@ -4,6 +4,13 @@ Lightweight, 100% local macOS dictation powered by [Whisper Notes' Core ML conve
 
 NanoFlow runs as a quiet menu bar utility on Apple Silicon—no cloud APIs, no telemetry, and no background server processes.
 
+## Features
+
+- **Fast Core ML transcription**: Native Cohere Transcribe 2 Nano on Apple Neural Engine (~15–20× real-time) with `<|clean|>` filler-word removal enabled by default (toggleable in the menu bar).
+- **Custom Vocabulary & Hot-Swap Dictionary (`⌘,`)**: Add names, proper nouns, and explicit spoken aliases (e.g. `al tora → Altora`, `my email → name@domain.com`), with automatic camelCase/compound and phonetic matching plus a live preview bar. Saved to `~/Library/Application Support/NanoFlow/vocabulary.json`.
+- **Optional Smart Formatting (Apple Intelligence)**: On macOS 26+, toggle on-device `FoundationModels` post-processing for punctuation, lists, and vocabulary-aware proper-noun cleanup.
+- **Ultra-low idle footprint**: Zero wakeups during normal typing (`.keyDown` tap stays disabled while idle), unused word-timestamp models skipped, lazy floating pill HUD, and automatic Core ML unload after 10 minutes idle with instant pre-warm on Right `⌥` press.
+
 ## Requirements
 
 - Apple Silicon Mac (`arm64`)

@@ -56,7 +56,12 @@ public final class TextInjector {
             }
             guard !Task.isCancelled else { return }
 
-            Self.postCommandV()
+            if NSApp.isActive, NSApp.keyWindow != nil,
+               NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) {
+                // Pasted directly into NanoFlow's own focused text field.
+            } else {
+                Self.postCommandV()
+            }
 
             guard restoreClipboard else {
                 self?.pendingTask = nil

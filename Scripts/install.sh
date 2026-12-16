@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+INSTALL_APPLICATIONS=1
+LAUNCH_AFTER=1
+
+usage() {
+  cat <<'EOF'
+Usage: Scripts/install.sh [options]
+
+One-command setup: checks prerequisites, downloads & compiles the Core ML model
+(if needed), builds NanoFlow.app, installs it to /Applications/NanoFlow.app,
+and launches it.
+
+Options:
+  --no-applications  Build dist/NanoFlow.app without copying to /Applications
+  --no-launch        Do not automatically launch NanoFlow after installing
+  -h, --help         Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-applications)
+      INSTALL_APPLICATIONS=0
+      shift
+      ;;
+    --no-launch)
+      LAUNCH_AFTER=0
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+# 1. Verify prerequisites.
+ARCH="$(uname -m)"
+if [[ "$ARCH" != "arm64" ]]; then
+  echo "Error: NanoFlow requires an Apple Silicon Mac (arm64); detected $ARCH." >&2
+  exit 1
+fi
+
+if ! command -v swift >/dev/null 2>&1; then
+  echo "Error: Swift toolchain not found. Install Xcode from the App Store and run:" >&2
+  echo "  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" >&2
+  exit 1
+fi
+
+if ! xcrun --find coremlcompiler >/dev/null 2>&1; then
+  echo "Error: coremlcompiler not found. Full Xcode (not just Command Line Tools) is required to compile the Core ML model." >&2
+  echo "Install Xcode and run:" >&2
+  echo "  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" >&2
+  exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 not found (needed during one-time model compilation)." >&2
+  exit 1
+fi
+
+# 2. Download & compile Core ML model (idempotent; skips if already compiled).
+echo "==> Step 1/3: Ensuring Core ML model is compiled..."
+./Scripts/setup-model.sh
+
+# 3. Build & codesign NanoFlow.app.
+echo ""
+echo "==> Step 2/3: Building and signing NanoFlow.app..."
+./Scripts/build-app.sh
+
+# 4. Install to /Applications (optional).
+TARGET_APP="$REPO_ROOT/dist/NanoFlow.app"
+if [[ "$INSTALL_APPLICATIONS" -eq 1 ]]; then
+  echo ""
+  echo "==> Step 3/3: Installing to /Applications/NanoFlow.app..."
+  pkill -x NanoFlow 2>/dev/null || true
+  sleep 0.3
+  rm -rf "/Applications/NanoFlow.app"
+  cp -R "$REPO_ROOT/dist/NanoFlow.app" "/Applications/NanoFlow.app"
+  TARGET_APP="/Applications/NanoFlow.app"
+else
+  echo ""
+  echo "==> Step 3/3: Built at $TARGET_APP"
+fi
+
+if [[ "$LAUNCH_AFTER" -eq 1 ]]; then
+  echo "Launching $TARGET_APP..."
+  open "$TARGET_APP"
+fi
+
+echo ""
+echo "Done! NanoFlow is installed at: $TARGET_APP"
+echo "Look for the waveform icon in your menu bar, then hold Right Option (⌥) to dictate."

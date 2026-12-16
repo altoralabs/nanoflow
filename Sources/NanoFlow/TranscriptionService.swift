@@ -174,6 +174,21 @@ public final class TranscriptionService: @unchecked Sendable {
         }
     }
 
+    /// Cancels any pending idle unload while the user is actively pressing Right Option or recording,
+    /// so the model can never be evicted mid-utterance.
+    public func cancelPendingIdleUnload() {
+        inferenceQueue.async { [weak self] in
+            self?.cancelIdleUnloadOnQueue()
+        }
+    }
+
+    /// Reschedules the idle unload timer if a model is currently loaded (e.g. after a cancelled recording).
+    public func rescheduleIdleUnload() {
+        inferenceQueue.async { [weak self] in
+            self?.scheduleIdleUnloadOnQueue()
+        }
+    }
+
     // MARK: - Private Helpers
 
     private func runtimeOnQueue(modelRoot: URL, language: String, clean: Bool) throws -> NanoRuntime {

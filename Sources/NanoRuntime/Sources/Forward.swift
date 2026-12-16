@@ -58,17 +58,28 @@ final class Forward {
         let boundaryURL: URL? = loadTiming ? weights.appendingPathComponent("NanoBoundary.mlmodelc") : nil
         r=try Recognizer(directory:dir,encoderURL:enc,projectionURL:dir.appendingPathComponent("NanoCrossKV.mlmodelc"),decoderURL:dir.appendingPathComponent("NanoDecoderStep.mlmodelc"),boundaryURL:boundaryURL,trial:spec,frontier:graphs)
         lookup=spec.graph=="origin" && spec.style<0 ? nil:try WNLookup(root:dir)
+        try prewarmDecoders()
+    }
+    /// Preloads all decoder graph variants during warm-up so medium/long utterances
+    /// never stall waiting for a lazy Core ML function load after the user finishes speaking.
+    func prewarmDecoders() throws {
+        let variants: [String]
+        switch plan.graph {
+        case "resid":
+            variants = ["crossSmall", "crossMedium", "crossLarge"]
+        case "mixed":
+            variants = ["tiny", "compact", "crossLarge"]
+        default:
+            variants = []
+        }
+        for name in variants {
+            _ = try step(name)
+        }
     }
     func select(_ slots:Int)throws->MLModel{
-        guard plan.handles>1 else{return r.encoder}
-        if let m=resident[slots] {age.removeAll{$0==slots};age.append(slots);return m}
-        let m:MLModel
-        if age.isEmpty {m=r.encoder}
-        else if resident.count<plan.handles {m=try plan.encoder(encoderURL)}
-        else {m=resident.removeValue(forKey:age.removeFirst())!}
-        resident[slots]=m
-        age.append(slots)
-        return m
+        // Reuse the single warm encoder handle for interactive dictation so changing utterance
+        // lengths never triggers a surprise mid-dictation Core ML model load or extra RAM spike.
+        return r.encoder
     }
     func step(_ name:String)throws->MLModel{
         if name==plan.decoder || name=="origin" {return r.step}

@@ -120,10 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleWakeIntent() {
-        // Silently begin reloading the Core ML model on Right Option key-down if it unloaded while idle.
-        if case .unloadedIdle = modelState {
-            startModelWarmUp(forceReload: false)
-        }
+        // Prevent the idle timer from evicting the model while the user is about to speak.
+        transcriptionService.cancelPendingIdleUnload()
+
+        // Immediately start reloading Core ML on Right Option press if it unloaded while idle.
+        ensureModelWarming()
 
         // Prewarm Apple on-device Smart Formatting session while the user speaks.
         if settings.smartFormatting && SmartFormatter.isSupportedOnThisMac {
@@ -132,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task {
                 await formatter.prewarm(vocabulary: vocabHints)
             }
+        }
+    }
+
+    private func ensureModelWarming() {
+        switch modelState {
+        case .unloadedIdle, .failed:
+            startModelWarmUp(forceReload: false)
+        case .missing, .loading, .ready:
+            break
         }
     }
 
@@ -602,10 +612,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        // Ensure model is warming up if it was unloaded while idle.
-        if case .unloadedIdle = modelState {
-            startModelWarmUp(forceReload: false)
-        }
+        // Keep model hot during recording and start warming immediately if it was sleeping.
+        transcriptionService.cancelPendingIdleUnload()
+        ensureModelWarming()
 
         switch AudioRecorder.authorizationStatus() {
         case .authorized:
@@ -646,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelRecording() {
         guard case .recording = dictationState else { return }
         audioRecorder.cancel()
+        transcriptionService.rescheduleIdleUnload()
         dictationState = .idle
         overlayHUD.update(state: .hidden)
         refreshStatusItem()
@@ -656,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let samples = audioRecorder.stop()
 
         if AudioChunker.isEffectivelySilent(samples) {
+            transcriptionService.rescheduleIdleUnload()
             dictationState = .idle
             overlayHUD.update(state: .hidden)
             refreshStatusItem()

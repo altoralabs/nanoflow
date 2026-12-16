@@ -30,6 +30,20 @@ NanoFlow runs as a quiet menu bar utility on Apple Silicon—no cloud APIs, no t
 
 ## Quickstart
 
+### One-Command Install (Recommended)
+
+Clone the repo and run:
+
+```sh
+git clone https://github.com/altoralabs/nanoflow.git
+cd nanoflow
+./Scripts/install.sh
+```
+
+`install.sh` checks your Apple Silicon + Xcode prerequisites, downloads and compiles the Core ML model (first time only), builds and signs `NanoFlow.app`, installs it into `/Applications/NanoFlow.app`, and launches it.
+
+### Manual Step-by-Step Build
+
 1. **Download and compile the Core ML model** (one-time setup):
 
    ```sh
@@ -54,6 +68,14 @@ NanoFlow runs as a quiet menu bar utility on Apple Silicon—no cloud APIs, no t
    ```sh
    open dist/NanoFlow.app
    ```
+
+### Packaging a Shareable `.dmg` for Others
+
+To build a drag-and-drop `dist/NanoFlow-0.1.0-arm64.dmg` (with an `Applications` shortcut and `.sha256` checksum) that anyone on Apple Silicon can download without needing Xcode:
+
+```sh
+./Scripts/package-release.sh
+```
 
 ## Permissions
 

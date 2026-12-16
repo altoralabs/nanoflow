@@ -44,21 +44,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var settings: AppSettings = AppSettings.load()
-    private let hotkeyMonitor = HotkeyMonitor()
+    private lazy var settingsBridge = SettingsBridge(settings: settings)
+    private lazy var hotkeyMonitor = HotkeyMonitor(hotkey: settings.hotkey)
     private let audioRecorder = AudioRecorder()
     private let transcriptionService = TranscriptionService()
     private let smartFormatter = SmartFormatter()
     private let textInjector = TextInjector()
     private let overlayHUD = OverlayHUD()
     private let vocabularyManager = VocabularyManager()
-    private lazy var vocabularyWindowController = VocabularyWindowController(manager: vocabularyManager)
+    private let historyManager = TranscriptHistoryManager()
+    private lazy var windowController = NanoFlowWindowController(
+        vocabularyManager: vocabularyManager,
+        historyManager: historyManager,
+        settingsBridge: settingsBridge
+    )
 
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
 
     private var modelState: ModelState = .loading
     private var dictationState: DictationState = .idle
-    private var lastTranscript: String?
 
     private var warmUpTask: Task<Void, Never>?
     private var warmUpGeneration: UInt64 = 0
@@ -66,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+
+        overlayHUD.setHotkeySymbol(settings.hotkey.compactSymbol)
 
         audioRecorder.onLevel = { [weak self] level in
             Task { @MainActor [weak self] in
@@ -85,6 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.refreshStatusItem()
         }
 
+        historyManager.onRecordsChanged = { [weak self] _ in
+            self?.refreshStatusItem()
+        }
+
+        settingsBridge.onUpdate = { [weak self] updated in
+            self?.applySettings(updated)
+        }
+
         configureIdleUnload()
         setupMainMenu()
         setupStatusItem()
@@ -93,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Installs a standard hidden main menu so keyboard shortcuts (⌘V, ⌘C, ⌘X, ⌘A, ⌘Z, ⌘W)
-    /// and NanoFlow's own paste injection work inside NanoFlow's Vocabulary window.
+    /// and NanoFlow's own paste injection work inside NanoFlow's windows.
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
@@ -138,6 +153,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await formatter.unload() }
     }
 
+    // MARK: - Settings Sync
+
+    private func applySettings(_ next: AppSettings) {
+        let previous = settings
+        settings = next
+        settings.save()
+        if settingsBridge.settings != next {
+            settingsBridge.settings = next
+        }
+
+        if next.hotkey != previous.hotkey {
+            hotkeyMonitor.hotkey = next.hotkey
+            overlayHUD.setHotkeySymbol(next.hotkey.compactSymbol)
+        }
+
+        if next.idleUnloadMinutes != previous.idleUnloadMinutes {
+            configureIdleUnload()
+            if next.idleUnloadMinutes == 0, case .unloadedIdle = modelState {
+                startModelWarmUp(forceReload: false)
+            }
+        }
+
+        if !next.smartFormatting && previous.smartFormatting {
+            let formatter = smartFormatter
+            Task { await formatter.unload() }
+        }
+
+        if next.language != previous.language || next.cleanTranscripts != previous.cleanTranscripts {
+            startModelWarmUp(forceReload: false)
+        } else {
+            refreshStatusItem()
+        }
+    }
+
     // MARK: - Idle Unload & Wake Pre-Warm
 
     private func configureIdleUnload() {
@@ -158,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Prevent the idle timer from evicting the model while the user is about to speak.
         transcriptionService.cancelPendingIdleUnload()
 
-        // Immediately start reloading Core ML on Right Option press if it unloaded while idle.
+        // Immediately start reloading Core ML on hotkey press if it unloaded while idle.
         ensureModelWarming()
 
         // Prewarm Apple on-device Smart Formatting session while the user speaks.
@@ -247,9 +296,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func statusHeaderTitle() -> String {
+        let keyLabel = settings.hotkey.shortLabel
         switch dictationState {
         case .recording(let locked):
-            return locked ? "Recording (Locked) · Tap Right ⌥" : "Recording · Release Right ⌥"
+            return locked ? "Recording (Locked) · Tap \(keyLabel)" : "Recording · Release \(keyLabel)"
         case .transcribing:
             return "Transcribing…"
         case .idle:
@@ -272,9 +322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .failed:
             return "Model failed to load"
         case .ready:
-            return "Ready · Hold or 2× Right ⌥"
+            return "Ready · Hold or 2× \(keyLabel)"
         case .unloadedIdle:
-            return "Ready (Idle Sleep) · Hold or 2× Right ⌥"
+            return "Ready (Idle Sleep) · Hold or 2× \(keyLabel)"
         }
     }
 
@@ -287,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusMenu.addItem(headerItem)
 
         // Last transcript preview (click to copy again)
-        if let transcript = lastTranscript, !transcript.isEmpty {
+        if let transcript = historyManager.latestTranscript, !transcript.isEmpty {
             let preview = Self.truncatedPreview(transcript, maxLength: 42)
             let copyItem = NSMenuItem(
                 title: "Copy: “\(preview)”",
@@ -301,7 +351,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         statusMenu.addItem(.separator())
 
-        // Vocabulary & Dictionary editor
+        // Transcript History window tab
+        let historyCount = historyManager.records.count
+        let historyTitle = historyCount > 0
+            ? "Transcript History (\(historyCount))…"
+            : "Transcript History…"
+        let historyItem = NSMenuItem(
+            title: historyTitle,
+            action: #selector(openHistoryWindow(_:)),
+            keyEquivalent: "h"
+        )
+        historyItem.target = self
+        statusMenu.addItem(historyItem)
+
+        // Vocabulary & Dictionary window tab
         let enabledVocabCount = vocabularyManager.entries.filter(\.isEnabled).count
         let vocabTitle = enabledVocabCount > 0
             ? "Vocabulary & Dictionary (\(enabledVocabCount))…"
@@ -313,6 +376,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         vocabItem.target = self
         statusMenu.addItem(vocabItem)
+
+        statusMenu.addItem(.separator())
+
+        // Hotkey submenu
+        let hotkeyItem = NSMenuItem(title: "Hotkey (\(settings.hotkey.shortLabel))", action: nil, keyEquivalent: "")
+        let hotkeySubmenu = NSMenu(title: "Hotkey")
+        hotkeySubmenu.autoenablesItems = false
+        for choice in HotkeyChoice.allCases {
+            let item = NSMenuItem(
+                title: choice.displayName,
+                action: #selector(selectHotkey(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = choice.rawValue
+            item.state = (settings.hotkey == choice) ? .on : .off
+            hotkeySubmenu.addItem(item)
+        }
+        hotkeyItem.submenu = hotkeySubmenu
+        statusMenu.addItem(hotkeyItem)
 
         // Language submenu
         let languageItem = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
@@ -367,7 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         idleUnloadItem.target = self
         idleUnloadItem.state = (settings.idleUnloadMinutes > 0) ? .on : .off
-        idleUnloadItem.toolTip = "Frees Core ML RAM after 10 minutes without dictation and pre-warms automatically on Right ⌥ press"
+        idleUnloadItem.toolTip = "Frees Core ML RAM after 10 minutes without dictation and pre-warms automatically on hotkey press"
         statusMenu.addItem(idleUnloadItem)
 
         // Restore clipboard toggle
@@ -438,62 +521,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu Actions
 
     @objc private func copyLastTranscript(_ sender: NSMenuItem) {
-        guard let transcript = lastTranscript, !transcript.isEmpty else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(transcript, forType: .string)
+        guard let transcript = historyManager.latestTranscript, !transcript.isEmpty else { return }
+        historyManager.copy(transcript)
+    }
+
+    @objc private func openHistoryWindow(_ sender: NSMenuItem) {
+        windowController.show(tab: .history)
     }
 
     @objc private func openVocabularyWindow(_ sender: NSMenuItem) {
-        vocabularyWindowController.show()
+        windowController.show(tab: .vocabulary)
+    }
+
+    @objc private func selectHotkey(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let choice = HotkeyChoice(rawValue: raw),
+              choice != settings.hotkey else {
+            return
+        }
+        var next = settings
+        next.hotkey = choice
+        applySettings(next)
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String, code != settings.language else {
             return
         }
-        settings.language = code
-        settings.save()
-        startModelWarmUp(forceReload: false)
+        var next = settings
+        next.language = code
+        applySettings(next)
     }
 
     @objc private func toggleCleanTranscripts(_ sender: NSMenuItem) {
-        settings.cleanTranscripts.toggle()
-        settings.save()
-        startModelWarmUp(forceReload: false)
+        var next = settings
+        next.cleanTranscripts.toggle()
+        applySettings(next)
     }
 
     @objc private func toggleSmartFormatting(_ sender: NSMenuItem) {
-        settings.smartFormatting.toggle()
-        settings.save()
-        if !settings.smartFormatting {
-            let formatter = smartFormatter
-            Task { await formatter.unload() }
-        }
-        refreshStatusItem()
+        var next = settings
+        next.smartFormatting.toggle()
+        applySettings(next)
     }
 
     @objc private func toggleIdleUnload(_ sender: NSMenuItem) {
-        settings.idleUnloadMinutes = (settings.idleUnloadMinutes > 0) ? 0 : 10
-        settings.save()
-        configureIdleUnload()
-        if settings.idleUnloadMinutes == 0, case .unloadedIdle = modelState {
-            startModelWarmUp(forceReload: false)
-        } else {
-            refreshStatusItem()
-        }
+        var next = settings
+        next.idleUnloadMinutes = (next.idleUnloadMinutes > 0) ? 0 : 10
+        applySettings(next)
     }
 
     @objc private func toggleRestoreClipboard(_ sender: NSMenuItem) {
-        settings.restoreClipboard.toggle()
-        settings.save()
-        refreshStatusItem()
+        var next = settings
+        next.restoreClipboard.toggle()
+        applySettings(next)
     }
 
     @objc private func toggleFeedbackSounds(_ sender: NSMenuItem) {
-        settings.playFeedbackSounds.toggle()
-        settings.save()
-        refreshStatusItem()
+        var next = settings
+        next.playFeedbackSounds.toggle()
+        applySettings(next)
     }
 
     @objc private func grantAccessibilityPermission(_ sender: NSMenuItem) {
@@ -721,6 +808,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlayHUD.update(state: isStillLoadingModel ? .loadingModel : .transcribing)
         refreshStatusItem()
 
+        let durationSeconds = Double(samples.count) / Double(AudioChunker.sampleRate)
         let language = settings.language
         let clean = settings.cleanTranscripts
         let useSmartFormatting = settings.smartFormatting && SmartFormatter.isSupportedOnThisMac
@@ -761,7 +849,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.overlayHUD.update(state: .hidden)
 
                 if !finalText.isEmpty {
-                    self.lastTranscript = finalText
+                    self.historyManager.append(
+                        text: finalText,
+                        durationSeconds: durationSeconds,
+                        language: language
+                    )
                     self.playFeedbackSound(named: "Glass", volume: 0.3)
                     self.textInjector.paste(finalText, restoreClipboard: restoreClipboard)
                 }

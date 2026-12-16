@@ -86,6 +86,10 @@ public final class OverlayHUD {
         return newPanel
     }
 
+    public func setHotkeySymbol(_ symbol: String) {
+        model.hotkeySymbol = symbol
+    }
+
     public func update(state: OverlayState) {
         if state == model.state {
             if case .error = state {
@@ -267,6 +271,7 @@ private final class OverlayModel {
     var state: OverlayState = .hidden
     var displayedState: OverlayState = .loadingModel
     var isVisible: Bool = false
+    var hotkeySymbol: String = "⌥"
 
     var barLevels: [CGFloat] = [0, 0, 0, 0, 0]
     var pulsePhase: Double = 0
@@ -392,7 +397,7 @@ private struct OverlayPillView: View {
 
                 WaveformBars(levels: model.barLevels)
 
-                Text(locked ? "Locked · tap ⌥" : "Listening")
+                Text(locked ? "Locked · tap \(model.hotkeySymbol)" : "Listening")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)

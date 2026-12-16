@@ -7,27 +7,27 @@ import NanoFlowCore
 private final class EventTapResources: @unchecked Sendable {
     var flagsTap: CFMachPort?
     var flagsSource: CFRunLoopSource?
-    var keyDownTap: CFMachPort?
-    var keyDownSource: CFRunLoopSource?
-    var keyDownEnabled: Bool = false
+    var keyTap: CFMachPort?
+    var keySource: CFRunLoopSource?
+    var keyTapEnabled: Bool = false
 
-    func setKeyDownEnabled(_ enabled: Bool) {
-        guard let tap = keyDownTap, keyDownEnabled != enabled else { return }
-        keyDownEnabled = enabled
+    func setKeyTapEnabled(_ enabled: Bool) {
+        guard let tap = keyTap, keyTapEnabled != enabled else { return }
+        keyTapEnabled = enabled
         CGEvent.tapEnable(tap: tap, enable: enabled)
     }
 
     func invalidate() {
-        if let tap = keyDownTap {
+        if let tap = keyTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
-            keyDownTap = nil
+            keyTap = nil
         }
-        if let source = keyDownSource {
+        if let source = keySource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            keyDownSource = nil
+            keySource = nil
         }
-        keyDownEnabled = false
+        keyTapEnabled = false
 
         if let tap = flagsTap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -81,15 +81,25 @@ private func hotkeyEventTapCallback(
 
 @MainActor
 public final class HotkeyMonitor {
-    private static let rightOptionKeyCode: CGKeyCode = CGKeyCode(kVK_RightOption) // 61
-    private static let escapeKeyCode: CGKeyCode = CGKeyCode(kVK_Escape)           // 53
+    private static let escapeKeyCode: CGKeyCode = CGKeyCode(kVK_Escape) // 53
 
-    // Device-dependent Option modifier bits in CGEventFlags.rawValue
-    private static let deviceLeftAltMask: UInt64 = 0x00000020   // NX_DEVICELALTKEYMASK
-    private static let deviceRightAltMask: UInt64 = 0x00000040  // NX_DEVICERALTKEYMASK
+    // Device-dependent modifier bits from <IOKit/hidsystem/IOLLEvent.h>
+    private static let deviceLeftCtlMask: UInt64  = 0x00000001 // NX_DEVICELCTLKEYMASK
+    private static let deviceLeftCmdMask: UInt64  = 0x00000008 // NX_DEVICELCMDKEYMASK
+    private static let deviceRightCmdMask: UInt64 = 0x00000010 // NX_DEVICERCMDKEYMASK
+    private static let deviceLeftAltMask: UInt64  = 0x00000020 // NX_DEVICELALTKEYMASK
+    private static let deviceRightAltMask: UInt64 = 0x00000040 // NX_DEVICERALTKEYMASK
+    private static let deviceRightCtlMask: UInt64 = 0x00002000 // NX_DEVICERCTLKEYMASK
+
+    public var hotkey: HotkeyChoice {
+        didSet {
+            guard hotkey != oldValue else { return }
+            resetState()
+        }
+    }
 
     public var onAction: ((HotkeyAction) -> Void)?
-    /// Fired immediately when Right Option is pressed down so models can begin pre-warming
+    /// Fired immediately when the configured hotkey is pressed down so models can begin pre-warming
     /// during the brief hold / speech window.
     public var onWakeIntent: (() -> Void)?
     public private(set) var isRunning: Bool = false
@@ -97,18 +107,19 @@ public final class HotkeyMonitor {
     private let config: HotkeyConfig
     private var stateMachine: HotkeyStateMachine
     private let tapResources = EventTapResources()
-    private var rightOptionIsDown: Bool = false
+    private var hotkeyIsDown: Bool = false
     private var doubleTapTimerTask: Task<Void, Never>?
 
-    public init(config: HotkeyConfig = .default) {
+    public init(config: HotkeyConfig = .default, hotkey: HotkeyChoice = .rightOption) {
         self.config = config
+        self.hotkey = hotkey
         self.stateMachine = HotkeyStateMachine(config: config)
     }
 
     /// Starts two `.listenOnly` event taps:
-    /// 1. An always-on `.flagsChanged` tap for Right Option (zero wakeups during normal typing).
-    /// 2. A `.keyDown` tap kept disabled while idle and toggled on instantaneously only while
-    ///    Right Option is down or dictation is active (for chord cancellation & Esc cancel).
+    /// 1. An always-on `.flagsChanged` tap for modifier hotkeys (zero wakeups during normal typing).
+    /// 2. A `.keyDown`/`.keyUp` tap kept disabled while idle for modifier hotkeys (enabled only while
+    ///    the hotkey is down or recording is locked), or enabled when a function key (e.g. F5) is selected.
     @discardableResult
     public func start() -> Bool {
         if isRunning {
@@ -117,7 +128,9 @@ public final class HotkeyMonitor {
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
         let flagsMask: CGEventMask = 1 << CGEventType.flagsChanged.rawValue
-        let keyDownMask: CGEventMask = 1 << CGEventType.keyDown.rawValue
+        let keyMask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.keyUp.rawValue)
 
         guard let flagsTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -130,28 +143,30 @@ public final class HotkeyMonitor {
             return false
         }
 
-        guard let keyDownTap = CGEvent.tapCreate(
+        guard let keyTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .listenOnly,
-            eventsOfInterest: keyDownMask,
+            eventsOfInterest: keyMask,
             callback: hotkeyEventTapCallback,
             userInfo: userInfo
-        ), let keyDownSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyDownTap, 0) else {
+        ), let keySource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyTap, 0) else {
             CFMachPortInvalidate(flagsTap)
             return false
         }
 
         tapResources.flagsTap = flagsTap
         tapResources.flagsSource = flagsSource
-        tapResources.keyDownTap = keyDownTap
-        tapResources.keyDownSource = keyDownSource
-        tapResources.keyDownEnabled = false
+        tapResources.keyTap = keyTap
+        tapResources.keySource = keySource
+
+        let enableKeysNow = shouldMonitorKeys
+        tapResources.keyTapEnabled = enableKeysNow
 
         CFRunLoopAddSource(CFRunLoopGetMain(), flagsSource, .commonModes)
-        CFRunLoopAddSource(CFRunLoopGetMain(), keyDownSource, .commonModes)
+        CFRunLoopAddSource(CFRunLoopGetMain(), keySource, .commonModes)
         CGEvent.tapEnable(tap: flagsTap, enable: true)
-        CGEvent.tapEnable(tap: keyDownTap, enable: false)
+        CGEvent.tapEnable(tap: keyTap, enable: enableKeysNow)
 
         isRunning = true
         return true
@@ -160,15 +175,15 @@ public final class HotkeyMonitor {
     public func stop() {
         cancelDoubleTapTimer()
         tapResources.invalidate()
-        rightOptionIsDown = false
+        hotkeyIsDown = false
         isRunning = false
     }
 
     public func resetState() {
         cancelDoubleTapTimer()
-        rightOptionIsDown = false
+        hotkeyIsDown = false
         stateMachine.reset()
-        syncKeyDownTap()
+        syncKeyTap()
     }
 
     public static func isAccessibilityTrusted(prompt: Bool = false) -> Bool {
@@ -180,12 +195,12 @@ public final class HotkeyMonitor {
         return AXIsProcessTrustedWithOptions(options)
     }
 
-    private var shouldMonitorKeyDown: Bool {
-        rightOptionIsDown || stateMachine.state != .idle
+    private var shouldMonitorKeys: Bool {
+        !hotkey.isModifierKey || hotkeyIsDown || stateMachine.state != .idle
     }
 
-    private func syncKeyDownTap() {
-        tapResources.setKeyDownEnabled(shouldMonitorKeyDown)
+    private func syncKeyTap() {
+        tapResources.setKeyTapEnabled(shouldMonitorKeys)
     }
 
     fileprivate func handleTapEvent(_ snapshot: TapEventSnapshot) {
@@ -195,13 +210,13 @@ public final class HotkeyMonitor {
             if let flagsTap = tapResources.flagsTap, !CGEvent.tapIsEnabled(tap: flagsTap) {
                 CGEvent.tapEnable(tap: flagsTap, enable: true)
             }
-            if let keyDownTap = tapResources.keyDownTap {
-                let wantKeyDown = shouldMonitorKeyDown
-                tapResources.keyDownEnabled = wantKeyDown
-                // Only re-enable when we actually want keyDown active; calling tapEnable(..., enable: false)
+            if let keyTap = tapResources.keyTap {
+                let wantKeys = shouldMonitorKeys
+                tapResources.keyTapEnabled = wantKeys
+                // Only re-enable when we actually want the key tap active; calling tapEnable(..., enable: false)
                 // inside a tapDisabledByUserInput callback causes macOS to emit another disabled event.
-                if wantKeyDown && !CGEvent.tapIsEnabled(tap: keyDownTap) {
-                    CGEvent.tapEnable(tap: keyDownTap, enable: true)
+                if wantKeys && !CGEvent.tapIsEnabled(tap: keyTap) {
+                    CGEvent.tapEnable(tap: keyTap, enable: true)
                 }
             }
             return
@@ -214,43 +229,73 @@ public final class HotkeyMonitor {
             handleFlagsChanged(snapshot, at: now)
         case .keyDown:
             handleKeyDown(snapshot, at: now)
+        case .keyUp:
+            handleKeyUp(snapshot, at: now)
         default:
             break
         }
     }
 
     private func handleFlagsChanged(_ snapshot: TapEventSnapshot, at now: TimeInterval) {
-        if snapshot.keyCode == Self.rightOptionKeyCode {
-            let rawFlags = snapshot.flagsRawValue
-            let hasRightAltBit = (rawFlags & Self.deviceRightAltMask) != 0
-            let hasLeftAltBit = (rawFlags & Self.deviceLeftAltMask) != 0
+        if hotkey.isModifierKey {
+            if snapshot.keyCode == CGKeyCode(hotkey.keyCode) {
+                let isDown = isModifierPressed(hotkey, rawFlags: snapshot.flagsRawValue)
+                guard isDown != hotkeyIsDown else { return }
 
-            let isRightOptionDown: Bool = if hasRightAltBit || hasLeftAltBit {
-                hasRightAltBit
-            } else {
-                CGEventFlags(rawValue: rawFlags).contains(.maskAlternate)
+                hotkeyIsDown = isDown
+                // Enable key tap immediately before processing so fast chords (e.g. ⌥←, ⌃C) are caught.
+                syncKeyTap()
+
+                if isDown {
+                    onWakeIntent?()
+                    process(.rightOptionDown(at: now))
+                } else {
+                    process(.rightOptionUp(at: now))
+                }
+            } else if hotkeyIsDown {
+                process(.otherKeyPressed(at: now))
             }
-
-            guard isRightOptionDown != rightOptionIsDown else {
-                return
-            }
-
-            rightOptionIsDown = isRightOptionDown
-            // Enable keyDown immediately before processing so fast Option+key chords are caught.
-            syncKeyDownTap()
-
-            if isRightOptionDown {
-                onWakeIntent?()
-                process(.rightOptionDown(at: now))
-            } else {
-                process(.rightOptionUp(at: now))
-            }
-        } else if rightOptionIsDown {
+        } else if hotkeyIsDown {
+            // Another modifier was pressed while holding a function-key trigger.
             process(.otherKeyPressed(at: now))
         }
     }
 
     private func handleKeyDown(_ snapshot: TapEventSnapshot, at now: TimeInterval) {
+        if !hotkey.isModifierKey {
+            if snapshot.keyCode == CGKeyCode(hotkey.keyCode) {
+                guard !snapshot.isAutorepeat else { return }
+
+                // Don't hijack modifier+F-key shortcuts (e.g. ⌘F5 VoiceOver) when starting from idle.
+                if stateMachine.state == .idle {
+                    let flags = CGEventFlags(rawValue: snapshot.flagsRawValue)
+                    let forbidden: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
+                    if !flags.intersection(forbidden).isEmpty {
+                        return
+                    }
+                }
+
+                guard !hotkeyIsDown else { return }
+                hotkeyIsDown = true
+                onWakeIntent?()
+                process(.rightOptionDown(at: now))
+                return
+            }
+
+            guard hotkeyIsDown || stateMachine.state != .idle else {
+                return
+            }
+            guard !snapshot.isAutorepeat else { return }
+
+            if snapshot.keyCode == Self.escapeKeyCode {
+                process(.escapePressed(at: now))
+            } else {
+                process(.otherKeyPressed(at: now))
+            }
+            return
+        }
+
+        // Modifier-key mode: key tap is only active while hotkeyIsDown or non-idle.
         guard !snapshot.isAutorepeat else {
             return
         }
@@ -259,6 +304,50 @@ public final class HotkeyMonitor {
             process(.escapePressed(at: now))
         } else {
             process(.otherKeyPressed(at: now))
+        }
+    }
+
+    private func handleKeyUp(_ snapshot: TapEventSnapshot, at now: TimeInterval) {
+        guard !hotkey.isModifierKey else { return }
+        if snapshot.keyCode == CGKeyCode(hotkey.keyCode), hotkeyIsDown {
+            hotkeyIsDown = false
+            process(.rightOptionUp(at: now))
+        }
+    }
+
+    private func isModifierPressed(_ choice: HotkeyChoice, rawFlags: UInt64) -> Bool {
+        let flags = CGEventFlags(rawValue: rawFlags)
+        switch choice {
+        case .rightOption:
+            let hasRight = (rawFlags & Self.deviceRightAltMask) != 0
+            let hasLeft = (rawFlags & Self.deviceLeftAltMask) != 0
+            return (hasRight || hasLeft) ? hasRight : flags.contains(.maskAlternate)
+
+        case .leftOption:
+            let hasLeft = (rawFlags & Self.deviceLeftAltMask) != 0
+            let hasRight = (rawFlags & Self.deviceRightAltMask) != 0
+            return (hasLeft || hasRight) ? hasLeft : flags.contains(.maskAlternate)
+
+        case .rightCommand:
+            let hasRight = (rawFlags & Self.deviceRightCmdMask) != 0
+            let hasLeft = (rawFlags & Self.deviceLeftCmdMask) != 0
+            return (hasRight || hasLeft) ? hasRight : flags.contains(.maskCommand)
+
+        case .leftControl:
+            let hasLeft = (rawFlags & Self.deviceLeftCtlMask) != 0
+            let hasRight = (rawFlags & Self.deviceRightCtlMask) != 0
+            return (hasLeft || hasRight) ? hasLeft : flags.contains(.maskControl)
+
+        case .rightControl:
+            let hasRight = (rawFlags & Self.deviceRightCtlMask) != 0
+            let hasLeft = (rawFlags & Self.deviceLeftCtlMask) != 0
+            return (hasRight || hasLeft) ? hasRight : flags.contains(.maskControl)
+
+        case .fnGlobe:
+            return flags.contains(.maskSecondaryFn)
+
+        case .f5, .f6, .f13, .f18, .f19:
+            return false
         }
     }
 
@@ -274,7 +363,7 @@ public final class HotkeyMonitor {
             cancelDoubleTapTimer()
         }
 
-        syncKeyDownTap()
+        syncKeyTap()
 
         for action in actions {
             onAction?(action)

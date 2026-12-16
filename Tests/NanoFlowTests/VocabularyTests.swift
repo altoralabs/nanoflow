@@ -89,4 +89,34 @@ final class VocabularyTests: XCTestCase {
         let loaded = VocabularyStore.load(from: fileURL)
         XCTAssertEqual(loaded, entries)
     }
+
+    func testTranscriptHistoryStoreRoundTrip() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nanoflow-history-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = tempDir.appendingPathComponent("history.json")
+        let timestamp = Date(timeIntervalSince1970: 1_765_843_200)
+        let records = [
+            TranscriptRecord(text: "Hello Altora and Jaiyen.", createdAt: timestamp, durationSeconds: 3.4, language: "en"),
+            TranscriptRecord(text: "Second transcript", createdAt: timestamp.addingTimeInterval(-60), durationSeconds: 1.8, language: "en"),
+        ]
+
+        try TranscriptHistoryStore.save(records, to: fileURL)
+        let loaded = TranscriptHistoryStore.load(from: fileURL)
+        XCTAssertEqual(loaded, records)
+        XCTAssertEqual(loaded.first?.wordCount, 4)
+    }
+
+    func testHotkeyChoiceSettingsRoundTrip() throws {
+        var settings = AppSettings()
+        XCTAssertEqual(settings.hotkey, .rightOption)
+        settings.hotkey = .f5
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        XCTAssertEqual(decoded.hotkey, .f5)
+        XCTAssertFalse(HotkeyChoice.f5.isModifierKey)
+        XCTAssertTrue(HotkeyChoice.leftControl.isModifierKey)
+        XCTAssertTrue(HotkeyChoice.fnGlobe.isModifierKey)
+    }
 }
